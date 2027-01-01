@@ -154,6 +154,10 @@ src/
   json.hpp              - Zero-dependency C++20 JSON parser/serializer
 ```
 
+## Credits
+
+Built in collaboration with **Google Gemini** (`@gemini-code-assist` / Antigravity) - directed, designed, and tested on real hardware by `@ss0m-lgtm`.
+
 ## License
 
 MIT - see [LICENSE](LICENSE).

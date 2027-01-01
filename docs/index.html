@@ -1,12 +1,14 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'none';">
+  <meta name="referrer" content="no-referrer">
   <title>Hyper Chat - 1.8 MB Native Win32 Local AI Studio</title>
-  <meta name="description" content="1.8 MB native C++20 Win32 local AI client using ~2.3-9 MB RAM and 0% GPU at idle. Swarm v2, 4K-8K Code Pager, Computer Use + Git Worktrees, Vision Studio, Voice STT/TTS, Hyper Web, 1-click MCP, and true offline mode.">
+  <meta name="description" content="1.8 MB native C++20 Win32 local AI client using 2.3 MB UI RAM and 0% idle GPU. Swarm v2, 4K-8K Code Pager, Computer Use + Git Worktrees, Vision Studio, Voice STT/TTS, Hyper Web, 1-click MCP, and true offline mode.">
   <meta property="og:title" content="Hyper Chat - 1.8 MB Native Win32 Local AI Studio">
-  <meta property="og:description" content="2.3 MB UI RAM, 0% idle GPU, 28.26 tok/s Qwen3.5 9B. No Electron, no browser, no Python. Swarm v2, 4K-8K Code Pager, Vision, Voice, MCP, and offline mode.">
+  <meta property="og:description" content="2.3 MB UI RAM, 0% idle GPU, 28.26 tok/s Qwen3.5 9B. No Electron, no browser, no Python.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://ss0m-lgtm.github.io/HyperChat/">
   <meta property="og:image" content="https://ss0m-lgtm.github.io/HyperChat/social-preview.png">
@@ -14,1250 +16,1400 @@
   <meta name="twitter:title" content="Hyper Chat - 1.8 MB Native Win32 Local AI Studio">
   <meta name="twitter:description" content="2.3 MB UI RAM, 0% idle GPU. Built in zero-dependency C++20 Win32.">
   <meta name="twitter:image" content="https://ss0m-lgtm.github.io/HyperChat/social-preview.png">
+  <script>
+    (function(){
+      try {
+        var t = localStorage.getItem('hc_theme');
+        if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+        if (localStorage.getItem('hc_hyper') === '1') document.documentElement.setAttribute('data-hyper', '1');
+      } catch (e) {}
+    })();
+  </script>
   <style>
-    :root {
-      --ground: #E6EBEF;
-      --sheet: #F7F9FB;
-      --sheet-alt: #EDF1F5;
-      --rule: #C2CCD6;
-      --rule-strong: #8F9EAB;
-      --ink: #0E1318;
-      --ink-mid: #3C4752;
-      --ink-dim: #62707D;
-      --cobalt: #1450D8;
-      --cobalt-soft: #DCE7FD;
-      --emerald: #0A7A4B;
-      --emerald-soft: #D6F2E5;
-      --crimson: #C92A2A;
-      --crimson-soft: #FCE2E2;
-      --amber: #A65C00;
-      --amber-soft: #FDEFD8;
-      --mono: "Cascadia Mono", "Consolas", "SFMono-Regular", ui-monospace, monospace;
+    :root, [data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #090B0E;
+      --surface: #11151B;
+      --surface-2: #171C24;
+      --surface-hover: #1E2530;
+      --line: #232B36;
+      --line-strong: #344050;
+      --ink: #EEF2F7;
+      --ink-2: #9AA7B6;
+      --ink-3: #6C7A8B;
+      --accent: #3B82F6;
+      --accent-soft: rgba(59, 130, 246, 0.14);
+      --ok: #34D399;
+      --ok-soft: rgba(52, 211, 153, 0.13);
+      --bad: #F87171;
+      --bad-soft: rgba(248, 113, 113, 0.13);
+      --warn: #FBBF24;
+      --warn-soft: rgba(251, 191, 36, 0.13);
+      --nav-bg: rgba(9, 11, 14, 0.82);
+      --shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+      --glow: radial-gradient(640px circle at 18% 0%, rgba(59, 130, 246, 0.11), transparent 62%);
+      --radius: 10px;
+      --radius-sm: 6px;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      --dur: 240ms;
+      --mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
       --sans: "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
     }
 
-    * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
-    body {
-      margin: 0;
-      background: var(--ground);
-      color: var(--ink);
-      font-family: var(--sans);
-      line-height: 1.5;
-      -webkit-font-smoothing: antialiased;
+    [data-theme="light"] {
+      color-scheme: light;
+      --bg: #F3F6FA;
+      --surface: #FFFFFF;
+      --surface-2: #EAEFF5;
+      --surface-hover: #E1E8F0;
+      --line: #CFD8E3;
+      --line-strong: #94A3B8;
+      --ink: #0D1117;
+      --ink-2: #3E4C5C;
+      --ink-3: #64748B;
+      --accent: #1D4ED8;
+      --accent-soft: rgba(29, 78, 216, 0.10);
+      --ok: #047857;
+      --ok-soft: rgba(4, 120, 87, 0.10);
+      --bad: #B91C1C;
+      --bad-soft: rgba(185, 28, 28, 0.10);
+      --warn: #B45309;
+      --warn-soft: rgba(180, 83, 9, 0.10);
+      --nav-bg: rgba(243, 246, 250, 0.86);
+      --shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+      --glow: radial-gradient(640px circle at 18% 0%, rgba(29, 78, 216, 0.08), transparent 62%);
     }
 
-    /* Subtle machined millimeter grid behind header only */
+    [data-hyper="1"] {
+      --radius: 0px;
+      --radius-sm: 0px;
+      --dur: 0ms;
+      --shadow: none;
+      --glow: none;
+    }
+    [data-hyper="1"] *, [data-hyper="1"] *::before, [data-hyper="1"] *::after {
+      transition-duration: 0ms !important;
+      animation: none !important;
+    }
+    [data-hyper="1"] .topbar { backdrop-filter: none; background: var(--bg); }
+    [data-hyper="1"] .reveal { opacity: 1 !important; transform: none !important; }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; font-size: 16px; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      background-image: var(--glow);
+      background-repeat: no-repeat;
+      color: var(--ink);
+      font-family: var(--sans);
+      line-height: 1.55;
+      overflow-x: hidden;
+      transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+    }
+
+    a { color: inherit; }
+    button { font: inherit; color: inherit; }
+    code {
+      font-family: var(--mono);
+      font-size: 0.88em;
+      padding: 0.1em 0.38em;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+    }
+
+    /* TOP BAR */
     .topbar {
       position: sticky;
       top: 0;
-      z-index: 40;
-      background: rgba(247, 249, 251, 0.94);
-      backdrop-filter: blur(8px);
-      border-bottom: 1px solid var(--rule);
+      z-index: 50;
+      background: var(--nav-bg);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--line);
     }
-    .topbar-inner {
-      max-width: 1240px;
+    .topbar-in {
+      max-width: 1180px;
       margin: 0 auto;
-      padding: 10px 20px;
+      padding: 0.65rem 1.25rem;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: 0.75rem;
       flex-wrap: wrap;
     }
     .brand {
-      display: flex;
+      display: inline-flex;
       align-items: center;
-      gap: 10px;
+      gap: 0.6rem;
       text-decoration: none;
-      color: var(--ink);
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      font-size: 0.95rem;
     }
-    .brand-mark {
-      width: 26px;
-      height: 26px;
-      background: var(--ink);
-      color: #FFFFFF;
+    .bolt {
+      width: 1.65rem;
+      height: 1.65rem;
       display: grid;
       place-items: center;
+      border-radius: var(--radius-sm);
+      background: var(--ok-soft);
+      border: 1px solid var(--ok);
+      color: var(--ok);
       font-family: var(--mono);
-      font-weight: 700;
-      font-size: 13px;
-      letter-spacing: -0.04em;
-    }
-    .brand-title {
+      font-size: 0.78rem;
       font-weight: 800;
-      font-size: 15px;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-    }
-    .brand-spec {
-      font-family: var(--mono);
-      font-size: 11px;
-      color: var(--ink-dim);
-      border-left: 1px solid var(--rule);
-      padding-left: 10px;
-    }
-    .nav-right {
-      display: flex;
-      align-items: center;
-      gap: 18px;
-      flex-wrap: wrap;
     }
     .nav-links {
       display: flex;
-      gap: 14px;
-      font-family: var(--mono);
-      font-size: 12px;
+      gap: 1.1rem;
+      font-size: 0.85rem;
+      color: var(--ink-2);
     }
     .nav-links a {
-      color: var(--ink-mid);
       text-decoration: none;
-      padding: 3px 0;
+      padding: 0.2rem 0;
       border-bottom: 2px solid transparent;
+      transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
     }
-    .nav-links a:hover {
-      color: var(--cobalt);
-      border-bottom-color: var(--cobalt);
+    .nav-links a:hover, .nav-links a:focus-visible {
+      color: var(--ink);
+      border-bottom-color: var(--accent);
+      outline: none;
     }
-    .live-strip {
+    .controls {
       display: flex;
-      gap: 6px;
+      align-items: center;
+      gap: 0.45rem;
+    }
+    .ctrl-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.36rem 0.7rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--surface);
       font-family: var(--mono);
-      font-size: 11px;
-    }
-    .meter-tag {
-      padding: 3px 8px;
-      border: 1px solid var(--rule);
-      background: var(--sheet);
+      font-size: 0.75rem;
       font-weight: 700;
+      cursor: pointer;
+      transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), transform 120ms var(--ease);
     }
-    .meter-tag.ok {
-      border-color: var(--emerald);
-      background: var(--emerald-soft);
-      color: var(--emerald);
+    .ctrl-btn:hover { background: var(--surface-hover); border-color: var(--line-strong); }
+    .ctrl-btn:active { transform: translateY(1px); }
+    .ctrl-btn[aria-pressed="true"] {
+      border-color: var(--ok);
+      background: var(--ok-soft);
+      color: var(--ok);
     }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ink-3);
+    }
+    .ctrl-btn[aria-pressed="true"] .dot { background: var(--ok); }
 
     .wrap {
-      max-width: 1240px;
+      max-width: 1180px;
       margin: 0 auto;
-      padding: 28px 20px 64px;
+      padding: 2.25rem 1.25rem 4.5rem;
     }
 
-    /* HERO: Poster-scale stacked numbers + proportional memory ruler */
+    /* SCROLL REVEAL */
+    .reveal {
+      opacity: 0;
+      transform: translateY(14px);
+      transition: opacity 420ms var(--ease), transform 420ms var(--ease);
+    }
+    .reveal.in { opacity: 1; transform: translateY(0); }
+
+    /* HERO */
     .hero {
       display: grid;
-      grid-template-columns: minmax(300px, 1.05fr) minmax(320px, 1.25fr);
-      gap: 20px;
+      grid-template-columns: minmax(0, 1.02fr) minmax(0, 1.12fr);
+      gap: 1.5rem;
       align-items: stretch;
-      margin-bottom: 28px;
     }
-    .panel {
-      background: var(--sheet);
-      border: 1px solid var(--rule);
-    }
-    .hero-left {
-      padding: 28px;
+    .hero-main {
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      gap: 20px;
-      background-image: linear-gradient(to right, rgba(194,204,214,0.22) 1px, transparent 1px),
-                        linear-gradient(to bottom, rgba(194,204,214,0.22) 1px, transparent 1px);
-      background-size: 24px 24px;
+      gap: 1.4rem;
+      padding: 0.4rem 0;
     }
     .kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      width: fit-content;
+      padding: 0.25rem 0.65rem;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--surface);
       font-family: var(--mono);
-      font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--cobalt);
+      font-size: 0.75rem;
+      color: var(--ok);
       font-weight: 700;
     }
-    .poster-stack {
-      margin: 8px 0 0;
-      font-size: clamp(36px, 5vw, 60px);
-      line-height: 0.96;
-      letter-spacing: -0.04em;
+    h1 {
+      margin: 0.85rem 0 0;
+      font-size: clamp(2.25rem, 4.8vw, 3.6rem);
+      line-height: 1.02;
+      letter-spacing: -0.035em;
       font-weight: 900;
-      color: var(--ink);
     }
-    .poster-stack span {
-      display: block;
+    h1 .em { color: var(--accent); display: block; }
+    .lead {
+      margin: 1rem 0 0;
+      font-size: 1rem;
+      color: var(--ink-2);
+      max-width: 50ch;
     }
-    .poster-stack .accent-line {
-      color: var(--cobalt);
-    }
-    .hero-copy {
-      margin: 14px 0 0;
-      font-size: 15px;
-      color: var(--ink-mid);
-      max-width: 52ch;
-    }
-    .hero-actions {
+    .cta-row {
       display: flex;
-      gap: 10px;
       flex-wrap: wrap;
-      margin-top: 8px;
+      gap: 0.65rem;
+      margin-top: 1.3rem;
     }
     .btn {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      padding: 11px 16px;
-      font-family: var(--mono);
-      font-size: 12px;
-      font-weight: 700;
+      justify-content: center;
+      gap: 0.45rem;
+      padding: 0.72rem 1.15rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
       text-decoration: none;
-      border: 1px solid var(--ink);
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      font-weight: 700;
       cursor: pointer;
-      transition: transform 0.08s ease, background 0.12s ease;
+      transition: transform 140ms var(--ease), background var(--dur) var(--ease), border-color var(--dur) var(--ease);
     }
-    .btn:active { transform: translateY(1px); }
+    .btn:hover { transform: translateY(-1px); background: var(--surface-hover); }
+    .btn:active { transform: translateY(0); }
     .btn-primary {
-      background: var(--cobalt);
-      border-color: var(--cobalt);
+      background: var(--accent);
+      border-color: var(--accent);
       color: #FFFFFF;
     }
-    .btn-primary:hover { background: #0E3FB0; }
-    .btn-secondary {
-      background: var(--sheet);
+    .btn-primary:hover { background: var(--accent); filter: brightness(1.08); }
+    .stat-strip {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.65rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--line);
+    }
+    .stat {
+      min-width: 0;
+    }
+    .stat strong {
+      display: block;
+      font-family: var(--mono);
+      font-size: 1.15rem;
       color: var(--ink);
     }
-    .btn-secondary:hover { background: var(--sheet-alt); }
-    .hero-foot {
-      border-top: 1px solid var(--rule);
-      padding-top: 12px;
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 10px;
-      font-family: var(--mono);
-      font-size: 11px;
+    .stat span {
+      font-size: 0.78rem;
+      color: var(--ink-3);
     }
-    .hf-lbl { color: var(--ink-dim); display: block; }
-    .hf-val { color: var(--ink); font-weight: 700; font-size: 12px; }
 
-    /* HERO RIGHT: Proportional Memory / Footprint Ruler */
-    .ruler-panel {
-      display: flex;
-      flex-direction: column;
+    /* CARD SHELL */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      min-width: 0;
+      transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease);
     }
-    .panel-head {
-      padding: 12px 18px;
-      border-bottom: 1px solid var(--rule);
-      background: var(--sheet-alt);
+    .card-head {
+      padding: 0.8rem 1.1rem;
+      border-bottom: 1px solid var(--line);
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 0.75rem;
       flex-wrap: wrap;
     }
-    .panel-title {
+    .card-title {
       font-family: var(--mono);
-      font-size: 12px;
+      font-size: 0.76rem;
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.05em;
+      color: var(--ink-2);
     }
-    .seg-tabs {
+    .seg {
       display: inline-flex;
-      border: 1px solid var(--rule-strong);
-      background: var(--sheet);
+      padding: 2px;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
     }
-    .seg-btn {
+    .seg button {
       border: 0;
       background: transparent;
-      padding: 5px 10px;
+      padding: 0.3rem 0.65rem;
+      border-radius: calc(var(--radius-sm) - 2px);
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 0.73rem;
       font-weight: 700;
-      color: var(--ink-mid);
+      color: var(--ink-2);
       cursor: pointer;
+      transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
     }
-    .seg-btn + .seg-btn { border-left: 1px solid var(--rule); }
-    .seg-btn.active {
-      background: var(--ink);
+    .seg button.active {
+      background: var(--accent);
       color: #FFFFFF;
     }
+
+    /* RULER */
     .ruler-body {
-      padding: 18px;
-      flex: 1;
+      padding: 1.15rem;
       display: flex;
       flex-direction: column;
-      justify-content: space-between;
-      gap: 16px;
+      gap: 1rem;
     }
-    .scale-ticks {
-      display: flex;
-      justify-content: space-between;
-      font-family: var(--mono);
-      font-size: 10px;
-      color: var(--ink-dim);
-      border-bottom: 1px solid var(--rule);
-      padding-bottom: 4px;
-    }
-    .bars {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
+    .bars { display: grid; gap: 0.8rem; }
     .bar-row {
       display: grid;
-      grid-template-columns: 165px 1fr 94px;
+      grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr) 5.2rem;
       align-items: center;
-      gap: 10px;
+      gap: 0.75rem;
     }
-    .bar-name {
-      font-size: 13px;
+    .bar-lbl {
+      font-size: 0.84rem;
       font-weight: 700;
-      color: var(--ink);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      overflow-wrap: anywhere;
     }
-    .bar-name small {
+    .bar-lbl small {
       display: block;
       font-family: var(--mono);
-      font-size: 10px;
-      font-weight: 500;
-      color: var(--ink-dim);
+      font-size: 0.7rem;
+      font-weight: 400;
+      color: var(--ink-3);
     }
-    .bar-track {
-      height: 24px;
-      background: var(--sheet-alt);
-      border: 1px solid var(--rule);
-      position: relative;
+    .track {
+      height: 1.35rem;
+      border-radius: var(--radius-sm);
+      background: var(--surface-2);
+      border: 1px solid var(--line);
       overflow: hidden;
     }
-    .bar-fill {
+    .fill {
       height: 100%;
-      transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1);
-      position: relative;
+      width: 0;
+      border-radius: calc(var(--radius-sm) - 1px);
+      transition: width 460ms var(--ease);
     }
-    .bar-fill.hyper {
-      background: var(--cobalt);
-      min-width: 4px;
-    }
-    .bar-fill.other {
-      background: repeating-linear-gradient(
-        -45deg,
-        #D64545,
-        #D64545 6px,
-        #C03131 6px,
-        #C03131 12px
-      );
-    }
-    .bar-val {
+    .fill.hc { background: var(--ok); min-width: 5px; }
+    .fill.other { background: var(--bad); opacity: 0.82; }
+    .bar-num {
       font-family: var(--mono);
-      font-size: 12px;
+      font-size: 0.78rem;
       font-weight: 700;
       text-align: right;
     }
-    .bar-val.hyper { color: var(--cobalt); }
-    .bar-val.other { color: var(--crimson); }
+    .bar-num.hc { color: var(--ok); }
+    .bar-num.other { color: var(--bad); }
 
-    .calc-box {
-      border-top: 1px solid var(--rule);
-      padding-top: 14px;
-      display: grid;
-      grid-template-columns: 1fr auto;
-      gap: 12px;
-      align-items: center;
-    }
-    .calc-title {
-      font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      color: var(--ink-mid);
-    }
-    .calc-pills {
+    .reclaim {
+      margin-top: 0.2rem;
+      padding-top: 0.9rem;
+      border-top: 1px solid var(--line);
       display: flex;
-      gap: 4px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.85rem;
       flex-wrap: wrap;
-      margin-top: 6px;
     }
-    .ram-pill {
-      border: 1px solid var(--rule-strong);
-      background: var(--sheet);
-      padding: 4px 8px;
+    .ram-group { display: flex; gap: 0.35rem; flex-wrap: wrap; margin-top: 0.4rem; }
+    .pill {
+      padding: 0.28rem 0.6rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--surface-2);
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 0.73rem;
       font-weight: 700;
       cursor: pointer;
-      color: var(--ink);
+      transition: all var(--dur) var(--ease);
     }
-    .ram-pill.active {
-      background: var(--cobalt);
-      border-color: var(--cobalt);
-      color: #FFFFFF;
-    }
-    .calc-readout {
-      background: var(--emerald-soft);
-      border: 1px solid var(--emerald);
-      padding: 10px 14px;
-      text-align: right;
-      min-width: 210px;
-    }
-    .calc-readout strong {
-      display: block;
+    .pill:hover { border-color: var(--line-strong); }
+    .pill.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+    .reclaim-out {
+      padding: 0.55rem 0.85rem;
+      border-radius: var(--radius-sm);
+      background: var(--ok-soft);
+      border: 1px solid var(--ok);
       font-family: var(--mono);
-      font-size: 16px;
-      color: var(--emerald);
+      font-size: 0.76rem;
+      text-align: right;
     }
-    .calc-readout span {
-      font-size: 11px;
-      color: var(--ink-mid);
-    }
+    .reclaim-out strong { display: block; font-size: 0.95rem; color: var(--ok); }
+    .reclaim-out span { color: var(--ink-2); }
 
-    /* SECTION HEADERS */
-    .sec-head {
+    /* SECTION TITLE */
+    .sec {
+      margin-top: 3.5rem;
+    }
+    .sec-top {
       display: flex;
       align-items: baseline;
       justify-content: space-between;
-      gap: 16px;
-      border-bottom: 2px solid var(--ink);
-      padding-bottom: 8px;
-      margin: 40px 0 18px;
+      gap: 1rem;
       flex-wrap: wrap;
+      margin-bottom: 1rem;
     }
-    .sec-head h2 {
+    .sec-top h2 {
       margin: 0;
-      font-size: 22px;
-      letter-spacing: -0.02em;
-      font-weight: 900;
+      font-size: clamp(1.35rem, 2.4vw, 1.75rem);
+      letter-spacing: -0.025em;
     }
-    .sec-head .sec-meta {
+    .sec-sub {
       font-family: var(--mono);
-      font-size: 12px;
-      color: var(--ink-dim);
+      font-size: 0.76rem;
+      color: var(--ink-3);
     }
 
-    /* ZERO-IDLE SUBSYSTEM INSPECTOR */
-    .sub-grid {
-      display: grid;
-      grid-template-columns: 310px 1fr;
-      border: 1px solid var(--rule);
-      background: var(--sheet);
+    /* TASK MANAGER PROOF WITH INTERACTIVE CALLOUTS */
+    .proof-box { padding: 0.9rem; }
+    .proof-stage {
+      position: relative;
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+      border: 1px solid var(--line);
+      cursor: zoom-in;
+      background: #0B0E12;
     }
-    .sub-list {
-      border-right: 1px solid var(--rule);
-      background: var(--sheet-alt);
+    .proof-stage img {
+      display: block;
+      width: 100%;
+      height: auto;
+      aspect-ratio: 1892 / 812;
+      transition: transform 360ms var(--ease);
+    }
+    .proof-stage:hover img { transform: scale(1.012); }
+    .callout-ring {
+      position: absolute;
+      border: 2px solid var(--ok);
+      border-radius: var(--radius-sm);
+      background: rgba(52, 211, 153, 0.14);
+      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.42);
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 220ms var(--ease), left 260ms var(--ease), top 260ms var(--ease), width 260ms var(--ease), height 260ms var(--ease);
+    }
+    .callout-ring.show { opacity: 1; }
+    .proof-bar {
+      margin-top: 0.8rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .proof-chips { display: flex; gap: 0.45rem; flex-wrap: wrap; }
+    .proof-note { font-family: var(--mono); font-size: 0.76rem; color: var(--ink-2); }
+
+    /* SUBSYSTEM EXPLORER */
+    .sub-wrap {
+      display: grid;
+      grid-template-columns: minmax(0, 17.5rem) minmax(0, 1fr);
+      overflow: hidden;
+    }
+    .sub-nav {
+      border-right: 1px solid var(--line);
+      background: var(--surface-2);
       display: flex;
       flex-direction: column;
     }
-    .sub-item {
+    .sub-btn {
       border: 0;
-      border-bottom: 1px solid var(--rule);
+      border-bottom: 1px solid var(--line);
       background: transparent;
+      padding: 0.8rem 0.95rem;
       text-align: left;
-      padding: 12px 14px;
       cursor: pointer;
       display: flex;
-      justify-content: space-between;
       align-items: center;
-      gap: 8px;
-      font-family: var(--sans);
+      justify-content: space-between;
+      gap: 0.5rem;
+      font-size: 0.86rem;
+      font-weight: 600;
+      color: var(--ink-2);
+      transition: background var(--dur) var(--ease), color var(--dur) var(--ease), padding-left var(--dur) var(--ease);
+    }
+    .sub-btn:last-child { border-bottom: 0; }
+    .sub-btn:hover { background: var(--surface-hover); color: var(--ink); }
+    .sub-btn.active {
+      background: var(--surface);
       color: var(--ink);
+      border-left: 3px solid var(--accent);
+      padding-left: calc(0.95rem - 3px);
     }
-    .sub-item:last-child { border-bottom: 0; }
-    .sub-item:hover { background: #E3E9EF; }
-    .sub-item.active {
-      background: var(--sheet);
-      border-left: 4px solid var(--cobalt);
-      padding-left: 10px;
-      font-weight: 700;
-    }
-    .sub-cost {
+    .tag-ok {
       font-family: var(--mono);
-      font-size: 10px;
-      padding: 2px 6px;
-      background: var(--emerald-soft);
-      color: var(--emerald);
-      border: 1px solid rgba(10,122,75,0.35);
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 0.14rem 0.42rem;
+      border-radius: var(--radius-sm);
+      background: var(--ok-soft);
+      color: var(--ok);
       white-space: nowrap;
     }
-    .sub-detail {
-      padding: 24px 26px;
+    .sub-pane {
+      padding: 1.5rem;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      gap: 18px;
+      gap: 1.1rem;
+      transition: opacity 180ms var(--ease), transform 180ms var(--ease);
     }
-    .sub-top-bar {
+    .sub-pane.fade { opacity: 0; transform: translateY(4px); }
+    .sub-head {
       display: flex;
+      align-items: baseline;
       justify-content: space-between;
-      align-items: flex-start;
-      gap: 16px;
+      gap: 0.75rem;
       flex-wrap: wrap;
-      border-bottom: 1px solid var(--rule);
-      padding-bottom: 14px;
     }
-    .sub-detail h3 {
-      margin: 0;
-      font-size: 22px;
-      letter-spacing: -0.02em;
-    }
+    .sub-head h3 { margin: 0; font-size: 1.25rem; }
     .sub-file {
       font-family: var(--mono);
-      font-size: 11px;
-      color: var(--cobalt);
-      background: var(--cobalt-soft);
-      padding: 4px 8px;
-      border: 1px solid rgba(20,80,216,0.28);
+      font-size: 0.74rem;
+      color: var(--accent);
     }
-    .sub-desc {
+    .sub-desc { margin: 0; color: var(--ink-2); font-size: 0.94rem; }
+    .sub-pts {
       margin: 0;
-      font-size: 15px;
-      color: var(--ink-mid);
-    }
-    .sub-specs {
+      padding-left: 1.15rem;
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 12px;
+      gap: 0.45rem;
+      font-size: 0.88rem;
+      color: var(--ink-2);
     }
-    .spec-box {
-      border: 1px solid var(--rule);
-      background: var(--sheet-alt);
-      padding: 12px;
-    }
-    .spec-box .sl {
+    .sub-foot {
+      padding: 0.65rem 0.9rem;
+      border-radius: var(--radius-sm);
+      background: var(--surface-2);
+      border: 1px solid var(--line);
       font-family: var(--mono);
-      font-size: 10px;
-      text-transform: uppercase;
-      color: var(--ink-dim);
-      margin-bottom: 4px;
-    }
-    .spec-box .sv {
-      font-family: var(--mono);
-      font-size: 13px;
-      font-weight: 700;
-      color: var(--ink);
-    }
-    .sub-bullets {
-      margin: 0;
-      padding-left: 18px;
-      color: var(--ink-mid);
-      font-size: 14px;
-      display: grid;
-      gap: 6px;
-    }
-    .idle-gauge {
-      background: var(--ink);
-      color: #F2F6FA;
-      padding: 12px 16px;
+      font-size: 0.75rem;
       display: flex;
       justify-content: space-between;
-      align-items: center;
-      gap: 12px;
+      gap: 0.75rem;
       flex-wrap: wrap;
-      font-family: var(--mono);
-      font-size: 12px;
     }
-    .idle-gauge .ok-dot {
-      color: #4CE09B;
-      font-weight: 700;
-    }
+    .sub-foot strong { color: var(--ok); }
 
-    /* COMPARISON MATRIX */
-    .matrix-wrap {
-      overflow-x: auto;
-      border: 1px solid var(--rule);
-      background: var(--sheet);
-    }
-    table.matrix {
+    /* MATRIX */
+    .table-wrap { overflow-x: auto; }
+    table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 13px;
-      min-width: 780px;
+      min-width: 680px;
+      font-size: 0.85rem;
     }
-    table.matrix th, table.matrix td {
-      padding: 11px 14px;
-      border-bottom: 1px solid var(--rule);
-      border-right: 1px solid var(--rule);
+    th, td {
+      padding: 0.75rem 0.95rem;
+      border-bottom: 1px solid var(--line);
       text-align: left;
       vertical-align: top;
     }
-    table.matrix th:last-child, table.matrix td:last-child { border-right: 0; }
-    table.matrix thead th {
-      background: var(--sheet-alt);
+    thead th {
+      background: var(--surface-2);
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 0.73rem;
       text-transform: uppercase;
       letter-spacing: 0.04em;
+      color: var(--ink-2);
     }
-    table.matrix th.col-hc, table.matrix td.col-hc {
-      background: #EDF3FF;
-      border-left: 2px solid var(--cobalt);
-      border-right: 2px solid var(--cobalt);
+    tbody tr { transition: background 150ms var(--ease); }
+    tbody tr:hover { background: var(--surface-hover); }
+    tbody tr:last-child td { border-bottom: 0; }
+    th.hc-col, td.hc-col {
+      background: var(--accent-soft);
       font-weight: 700;
       color: var(--ink);
     }
-    table.matrix thead th.col-hc {
-      background: var(--cobalt);
-      color: #FFFFFF;
-    }
-    .badge-yes {
+    thead th.hc-col { background: var(--accent); color: #FFFFFF; }
+    .b-y, .b-n, .b-p {
       display: inline-block;
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 0.7rem;
       font-weight: 700;
-      color: var(--emerald);
-      background: var(--emerald-soft);
-      padding: 1px 6px;
-      margin-right: 6px;
+      padding: 0.1rem 0.42rem;
+      border-radius: var(--radius-sm);
+      margin-right: 0.35rem;
     }
-    .badge-no {
-      display: inline-block;
-      font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 700;
-      color: var(--crimson);
-      background: var(--crimson-soft);
-      padding: 1px 6px;
+    .b-y { background: var(--ok-soft); color: var(--ok); }
+    .b-n { background: var(--bad-soft); color: var(--bad); }
+    .b-p { background: var(--warn-soft); color: var(--warn); }
+
+    /* 4 RELEASE EDITIONS + BUILD */
+    .ed-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0.9rem;
     }
-    .badge-part {
-      display: inline-block;
+    .ed-card {
+      padding: 1.15rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 0.9rem;
+      transition: transform var(--dur) var(--ease), border-color var(--dur) var(--ease);
+    }
+    .ed-card:hover { transform: translateY(-3px); border-color: var(--accent); }
+    .ed-top { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; }
+    .ed-name { font-family: var(--mono); font-size: 0.95rem; font-weight: 800; }
+    .ed-size { font-family: var(--mono); font-size: 0.74rem; color: var(--ok); font-weight: 700; }
+    .ed-desc { margin: 0; font-size: 0.84rem; color: var(--ink-2); }
+
+    .build-bar {
+      margin-top: 1rem;
+      padding: 1rem 1.15rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+    .build-code {
       font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 700;
-      color: var(--amber);
-      background: var(--amber-soft);
-      padding: 1px 6px;
+      font-size: 0.82rem;
+      color: var(--ink);
+      overflow-x: auto;
+      white-space: pre-wrap;
+      margin: 0;
     }
 
-    /* FACTORY FRESH & BUILD BAND */
-    .bottom-grid {
+    /* LIGHTBOX */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      background: rgba(0, 0, 0, 0.88);
       display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 20px;
+      place-items: center;
+      padding: 1.25rem;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 200ms var(--ease);
     }
-    .box-pad { padding: 22px; }
-    .file-tree {
-      background: var(--ink);
-      color: #DCE5EE;
+    .lightbox.open { opacity: 1; pointer-events: auto; }
+    .lightbox img {
+      max-width: 96vw;
+      max-height: 88vh;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line-strong);
+    }
+    .lb-close {
+      position: fixed;
+      top: 1rem;
+      right: 1rem;
+      padding: 0.45rem 0.85rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line-strong);
+      background: #11151B;
+      color: #EEF2F7;
       font-family: var(--mono);
-      font-size: 12.5px;
-      padding: 16px;
-      margin: 12px 0;
-      overflow-x: auto;
-      line-height: 1.6;
+      font-size: 0.8rem;
+      font-weight: 700;
+      cursor: pointer;
     }
-    .file-tree .cm { color: #7C90A6; }
-    .file-tree .hi { color: #67B8FF; font-weight: 700; }
-    .file-tree .ok { color: #4CE09B; }
-    .copy-bar {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-top: 10px;
-      gap: 10px;
-    }
-    .clean-list {
-      margin: 12px 0 0;
-      padding: 0;
-      list-style: none;
-      display: grid;
-      gap: 8px;
-      font-size: 14px;
-      color: var(--ink-mid);
-    }
-    .clean-list li {
-      padding: 8px 10px;
-      border: 1px solid var(--rule);
-      background: var(--sheet-alt);
-      display: flex;
-      justify-content: space-between;
-      gap: 12px;
-      font-family: var(--mono);
-      font-size: 12px;
-    }
-    .clean-list strong { color: var(--ink); }
 
     footer {
-      margin-top: 48px;
-      border-top: 1px solid var(--rule-strong);
-      padding-top: 18px;
+      margin-top: 3.5rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--line);
       display: flex;
       justify-content: space-between;
-      align-items: center;
-      gap: 12px;
+      gap: 0.85rem;
       flex-wrap: wrap;
       font-family: var(--mono);
-      font-size: 12px;
-      color: var(--ink-dim);
+      font-size: 0.76rem;
+      color: var(--ink-3);
     }
-    footer a { color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--rule-strong); }
+    footer a { text-decoration: none; border-bottom: 1px solid var(--line-strong); color: var(--ink-2); }
+    footer a:hover { color: var(--ink); }
 
-    @media (max-width: 920px) {
-      .hero, .sub-grid, .bottom-grid { grid-template-columns: 1fr; }
-      .sub-list { border-right: 0; border-bottom: 1px solid var(--rule); }
-      .sub-specs { grid-template-columns: 1fr; }
-      .bar-row { grid-template-columns: 125px 1fr 78px; }
-      .calc-box { grid-template-columns: 1fr; }
-      .calc-readout { text-align: left; }
+    @media (max-width: 940px) {
+      .hero, .sub-wrap { grid-template-columns: 1fr; }
+      .sub-nav { border-right: 0; border-bottom: 1px solid var(--line); flex-direction: row; overflow-x: auto; }
+      .sub-btn { border-bottom: 0; border-right: 1px solid var(--line); white-space: nowrap; }
+      .sub-btn.active { border-left: 0; border-bottom: 3px solid var(--accent); padding-left: 0.95rem; }
+      .ed-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 600px) {
+      .nav-links { display: none; }
+      .ed-grid { grid-template-columns: 1fr; }
+      .bar-row { grid-template-columns: minmax(0, 7.2rem) minmax(0, 1fr) 4.4rem; gap: 0.5rem; }
+      .stat-strip { grid-template-columns: 1fr 1fr; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { transition-duration: 0ms !important; animation: none !important; }
+      .reveal { opacity: 1 !important; transform: none !important; }
     }
   </style>
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-inner">
+    <div class="topbar-in">
       <a class="brand" href="#">
-        <span class="brand-mark">HC</span>
-        <span class="brand-title">Hyper Chat</span>
-        <span class="brand-spec">WIN32 C++20 / STATIC CRT / ZERO DEPENDENCIES</span>
+        <span class="bolt" aria-hidden="true">HC</span>
+        <span>HYPER CHAT</span>
       </a>
-      <div class="nav-right">
-        <nav class="nav-links">
-          <a href="#proof">Footprint</a>
-          <a href="#subsystems">Subsystems</a>
-          <a href="#matrix">Comparison</a>
-          <a href="#build">Factory Build</a>
-        </nav>
-        <div class="live-strip">
-          <span class="meter-tag">1.8 MB EXE</span>
-          <span class="meter-tag ok">9.1 MB IDLE RAM</span>
-          <span class="meter-tag ok">0% IDLE GPU</span>
-        </div>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#proof">Proof</a>
+        <a href="#subsystems">Subsystems</a>
+        <a href="#matrix">Compare</a>
+        <a href="#releases">Downloads</a>
+      </nav>
+      <div class="controls">
+        <button class="ctrl-btn" id="btn-hyper" type="button" aria-pressed="false" title="Toggle 0ms zero-animation Hyper Mode">
+          <span class="dot" aria-hidden="true"></span>
+          <span>Hyper Mode</span>
+        </button>
+        <button class="ctrl-btn" id="btn-theme" type="button" aria-label="Switch color theme">
+          <span id="theme-lbl">Light</span>
+        </button>
       </div>
     </div>
   </header>
 
   <main class="wrap">
-    <!-- HERO: POSTER SCALE + PROPORTIONAL FOOTPRINT RULER -->
-    <section class="hero" id="proof">
-      <div class="panel hero-left">
+    <!-- HERO -->
+    <section class="hero reveal in">
+      <div class="hero-main">
         <div>
-          <div class="kicker">Windows x64 Native Local AI Studio - No Electron, No Browser, No Bloat</div>
-          <h1 class="poster-stack">
-            <span>1.8 MB EXE.</span>
-            <span class="accent-line">9.1 MB RAM.</span>
-            <span>0% IDLE GPU.</span>
+          <div class="kicker">WIN32 C++20 - ZERO ELECTRON - MIT</div>
+          <h1>
+            1.8 MB Exe.
+            <span class="em">2.3 MB UI RAM.</span>
+            0% Idle GPU.
           </h1>
-          <p class="hero-copy">
-            Other local AI apps ship a 500 MB Chromium browser that burns 450-900 MB of RAM and GPU memory before your model generates a single token. Hyper Chat is written from scratch in zero-dependency C++20 Win32 so every megabyte of RAM and VRAM stays available for your GGUF weights and context window.
+          <p class="lead">
+            Local AI desktop apps ship a 500 MB Chromium browser that eats 500-900 MB of RAM before your model loads. Hyper Chat is a single native Win32 C++20 binary so your RAM and VRAM stay free for GGUF weights and context.
           </p>
-          <div class="hero-actions">
-            <a class="btn btn-primary" href="https://github.com/ss0m-lgtm/HyperChat/releases/latest">Download v1.0.1 (4 Editions)</a>
-            <a class="btn btn-secondary" href="#matrix">See Full Comparison</a>
-            <a class="btn btn-secondary" href="https://github.com/ss0m-lgtm/HyperChat" target="_blank" rel="noopener">View Source on GitHub</a>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#releases">Download v1.0.1</a>
+            <a class="btn" href="https://github.com/ss0m-lgtm/HyperChat" target="_blank" rel="noopener">GitHub Repo</a>
+            <a class="btn" href="#proof">Task Manager Proof</a>
           </div>
         </div>
-        <div class="hero-foot">
-          <div>
-            <span class="hf-lbl">RUNTIME DEPS</span>
-            <span class="hf-val">0 DLLs (Static /MT)</span>
+        <div class="stat-strip">
+          <div class="stat">
+            <strong>2.3 MB</strong>
+            <span>UI RAM in Task Manager</span>
           </div>
-          <div>
-            <span class="hf-lbl">IDLE PROCESSES</span>
-            <span class="hf-val">1 (HyperChat.exe)</span>
+          <div class="stat">
+            <strong>28.26 tok/s</strong>
+            <span>Qwen3.5 9B on RX 580</span>
           </div>
-          <div>
-            <span class="hf-lbl">FRESH STATE</span>
-            <span class="hf-val">0 Skills / 0 Telemetry</span>
+          <div class="stat">
+            <strong>0 DLLs</strong>
+            <span>Static CRT (/MT)</span>
           </div>
         </div>
       </div>
 
-      <div class="panel ruler-panel">
-        <div class="panel-head">
-          <span class="panel-title">Proportional Overhead Scale (Idle, No Model Loaded)</span>
-          <div class="seg-tabs" role="tablist" aria-label="Metric Selector">
-            <button class="seg-btn active" data-metric="ram" type="button">Idle RAM (MB)</button>
-            <button class="seg-btn" data-metric="disk" type="button">App Size (MB)</button>
-            <button class="seg-btn" data-metric="gpu" type="button">Idle GPU Load</button>
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Idle Footprint Scale</span>
+          <div class="seg" role="tablist" aria-label="Footprint metric">
+            <button class="active" data-metric="ram" type="button" role="tab" aria-selected="true">Idle RAM</button>
+            <button data-metric="disk" type="button" role="tab" aria-selected="false">App Size</button>
+            <button data-metric="gpu" type="button" role="tab" aria-selected="false">Idle GPU</button>
           </div>
         </div>
         <div class="ruler-body">
-          <div>
-            <div class="scale-ticks" id="scale-ticks">
-              <span>0 MB</span><span>250 MB</span><span>500 MB</span><span>750 MB</span><span>1,000 MB</span>
-            </div>
-            <div class="bars" id="bars-container" style="margin-top:12px;"></div>
-          </div>
-
-          <div class="calc-box">
+          <div class="bars" id="bars"></div>
+          <div class="reclaim">
             <div>
-              <div class="calc-title">Your PC Total System RAM - Memory Reclaimed vs Electron UI</div>
-              <div class="calc-pills" id="ram-pills">
-                <button class="ram-pill active" data-gb="8" type="button">8 GB RAM</button>
-                <button class="ram-pill" data-gb="12" type="button">12 GB RAM</button>
-                <button class="ram-pill" data-gb="16" type="button">16 GB RAM</button>
-                <button class="ram-pill" data-gb="32" type="button">32 GB RAM</button>
+              <div class="card-title">Your System RAM</div>
+              <div class="ram-group" id="ram-pills">
+                <button class="pill active" data-gb="8" type="button">8 GB</button>
+                <button class="pill" data-gb="12" type="button">12 GB</button>
+                <button class="pill" data-gb="16" type="button">16 GB</button>
+                <button class="pill" data-gb="32" type="button">32 GB</button>
               </div>
             </div>
-            <div class="calc-readout" id="calc-readout">
-              <strong>+610 MB FREED</strong>
-              <span>7.6% of an 8 GB machine returned to LLM layers &amp; KV cache</span>
+            <div class="reclaim-out">
+              <strong id="reclaim-mb">+615 MB FREED</strong>
+              <span id="reclaim-sub">7.5% of an 8 GB PC returned to LLM + KV</span>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- LIVE TASK MANAGER PROOF -->
-    <div class="sec-head" id="screenshot-proof">
-      <h2>Measured in Windows Task Manager</h2>
-      <span class="sec-meta">HYPERCHAT.EXE: 2.3 MB RAM, 0% GPU - QWEN3.5 9B RUNNING AT 28.26 TOK/S</span>
-    </div>
-    <section class="panel" style="padding:14px;">
-      <img src="screenshot-proof.png" alt="Hyper Chat side by side with Windows Task Manager showing 2.3 MB RAM and 0% GPU" style="width:100%;height:auto;display:block;border:1px solid var(--rule);">
-      <div style="margin-top:10px;font-family:var(--mono);font-size:12px;color:var(--ink-mid);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-        <span>HyperChat.exe UI: 2.3 MB RAM, 0% GPU (128.7 MB total with hyper-engine.exe serving Qwen3.5 9B)</span>
-        <span>Discord in the same screenshot: 287.1 MB RAM</span>
+    <!-- TASK MANAGER PROOF -->
+    <section class="sec reveal" id="proof">
+      <div class="sec-top">
+        <h2>Measured in Windows Task Manager</h2>
+        <span class="sec-sub">CLICK A CALLOUT TO SPOTLIGHT - CLICK IMAGE TO ZOOM</span>
+      </div>
+      <div class="card proof-box">
+        <div class="proof-stage" id="proof-stage" role="button" tabindex="0" aria-label="Expand Task Manager proof screenshot">
+          <picture>
+            <source srcset="screenshot-proof.webp" type="image/webp">
+            <img src="screenshot-proof.png" width="1892" height="812" loading="lazy" decoding="async" alt="Windows Task Manager next to Hyper Chat showing HyperChat.exe using 2.3 MB RAM and 0 percent GPU while Qwen3.5 9B runs at 28.26 tokens per second">
+          </picture>
+          <div class="callout-ring" id="callout-ring" aria-hidden="true"></div>
+        </div>
+        <div class="proof-bar">
+          <div class="proof-chips" id="proof-chips">
+            <button class="pill" data-spot="ui" type="button">2.3 MB UI RAM</button>
+            <button class="pill" data-spot="total" type="button">128.7 MB Total w/ 9B</button>
+            <button class="pill" data-spot="tps" type="button">28.26 tok/s Qwen3.5 9B</button>
+            <button class="pill" data-spot="clear" type="button">Clear</button>
+          </div>
+          <span class="proof-note" id="proof-note">Less than half of Discord (287.1 MB) in the same Task Manager.</span>
+        </div>
       </div>
     </section>
 
-    <!-- ZERO-IDLE SUBSYSTEM INSPECTOR -->
-    <div class="sec-head" id="subsystems">
-      <h2>Ten Subsystems. Zero Idle Tax.</h2>
-      <span class="sec-meta">CLICK ANY SUBSYSTEM TO INSPECT ITS WIN32 MECHANISM AND IDLE COST</span>
-    </div>
-
-    <section class="sub-grid">
-      <div class="sub-list" id="sub-list"></div>
-      <div class="sub-detail" id="sub-detail"></div>
+    <!-- ZERO-IDLE SUBSYSTEMS -->
+    <section class="sec reveal" id="subsystems">
+      <div class="sec-top">
+        <h2>Eight Subsystems. Zero Idle Tax.</h2>
+        <span class="sec-sub">EVERY HEAVY MODULE LOADS ONLY WHEN TRIGGERED</span>
+      </div>
+      <div class="card sub-wrap">
+        <div class="sub-nav" id="sub-nav" role="tablist" aria-label="Subsystems"></div>
+        <div class="sub-pane" id="sub-pane">
+          <div>
+            <div class="sub-head">
+              <h3 id="sub-title"></h3>
+              <span class="sub-file" id="sub-file"></span>
+            </div>
+            <p class="sub-desc" id="sub-desc" style="margin-top:0.75rem;"></p>
+            <ul class="sub-pts" id="sub-pts" style="margin-top:0.85rem;"></ul>
+          </div>
+          <div class="sub-foot">
+            <span id="sub-idle"></span>
+            <strong id="sub-trigger"></strong>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- COMPARISON MATRIX -->
-    <div class="sec-head" id="matrix">
-      <h2>Head-to-Head vs Popular Local AI Apps</h2>
-      <span class="sec-meta">CONCRETE ARCHITECTURAL FACTS - NO MARKETING FLUFF</span>
-    </div>
+    <section class="sec reveal" id="matrix">
+      <div class="sec-top">
+        <h2>Compared Against Popular Local AI Apps</h2>
+        <span class="sec-sub">CONCRETE ARCHITECTURAL FACTS</span>
+      </div>
+      <div class="card table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Capability</th>
+              <th class="hc-col">Hyper Chat</th>
+              <th>LM Studio</th>
+              <th>Jan / AnythingLLM</th>
+              <th>Open WebUI</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Install Size</strong></td>
+              <td class="hc-col"><span class="b-y">1.8 MB</span> Single <code>.exe</code></td>
+              <td>~450-600 MB Electron</td>
+              <td>~250-500 MB Electron</td>
+              <td>~1-2 GB Docker + Browser</td>
+            </tr>
+            <tr>
+              <td><strong>Idle UI RAM</strong></td>
+              <td class="hc-col"><span class="b-y">2.3-9 MB</span> 0% GPU</td>
+              <td>~450-800 MB</td>
+              <td>~350-650 MB</td>
+              <td>~600-1,200 MB</td>
+            </tr>
+            <tr>
+              <td><strong>0% UI Overhead Mode</strong></td>
+              <td class="hc-col"><span class="b-y">HYPER MODE</span></td>
+              <td><span class="b-n">NO</span></td>
+              <td><span class="b-n">NO</span></td>
+              <td><span class="b-n">NO</span></td>
+            </tr>
+            <tr>
+              <td><strong>Multi-Wave Swarm DAG</strong></td>
+              <td class="hc-col"><span class="b-y">SWARM V2</span> 1 VRAM swap</td>
+              <td><span class="b-n">NO</span></td>
+              <td><span class="b-p">BASIC</span></td>
+              <td><span class="b-p">BASIC</span></td>
+            </tr>
+            <tr>
+              <td><strong>4K-8K Codebase Pager</strong></td>
+              <td class="hc-col"><span class="b-y">BUILT-IN</span> Map/Skeleton/Patch</td>
+              <td><span class="b-n">NO</span></td>
+              <td><span class="b-n">NO</span></td>
+              <td><span class="b-n">NO</span></td>
+            </tr>
+            <tr>
+              <td><strong>Computer Use + Worktrees</strong></td>
+              <td class="hc-col"><span class="b-y">4 MODES</span> + Git worktrees</td>
+              <td><span class="b-n">NO</span></td>
+              <td><span class="b-p">PARTIAL</span></td>
+              <td><span class="b-n">NO</span></td>
+            </tr>
+            <tr>
+              <td><strong>On-Demand /skills</strong></td>
+              <td class="hc-col"><span class="b-y">0 TOKENS</span> Until invoked</td>
+              <td><span class="b-n">NO</span></td>
+              <td><span class="b-p">PROMPT BLOAT</span></td>
+              <td><span class="b-p">MANUAL</span></td>
+            </tr>
+            <tr>
+              <td><strong>Vision + Voice + Web Preview</strong></td>
+              <td class="hc-col"><span class="b-y">ALL 3</span> 0 MB idle</td>
+              <td><span class="b-n">NO</span></td>
+              <td><span class="b-p">LIMITED</span></td>
+              <td><span class="b-p">EXTERNAL</span></td>
+            </tr>
+            <tr>
+              <td><strong>True Offline Airgap + MCP</strong></td>
+              <td class="hc-col"><span class="b-y">NATIVE</span> 1-click MCP</td>
+              <td><span class="b-p">MANUAL JSON</span></td>
+              <td><span class="b-p">PARTIAL</span></td>
+              <td><span class="b-p">LOCALHOST</span></td>
+            </tr>
+            <tr>
+              <td><strong>Custom Fast Engine</strong></td>
+              <td class="hc-col"><span class="b-y">OPT-IN</span> llama.cpp + HyperEngine</td>
+              <td>Closed runtime</td>
+              <td>llama.cpp</td>
+              <td>Remote API</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
 
-    <div class="matrix-wrap">
-      <table class="matrix">
-        <thead>
-          <tr>
-            <th>Capability</th>
-            <th class="col-hc">Hyper Chat (Win32 C++20)</th>
-            <th>LM Studio</th>
-            <th>Jan / AnythingLLM</th>
-            <th>Open WebUI + Browser</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><strong>Executable / Install Footprint</strong></td>
-            <td class="col-hc"><span class="badge-yes">1.8 MB</span> Single standalone <code>.exe</code></td>
-            <td>~450-600 MB Electron bundle</td>
-            <td>~250-500 MB Electron bundle</td>
-            <td>~1-2 GB (Docker + Web Browser)</td>
-          </tr>
-          <tr>
-            <td><strong>Measured Idle RAM</strong></td>
-            <td class="col-hc"><span class="badge-yes">9.1 MB</span> (~3.5 MB private working set)</td>
-            <td>~450-800 MB idle</td>
-            <td>~350-650 MB idle</td>
-            <td>~600-1,200 MB idle</td>
-          </tr>
-          <tr>
-            <td><strong>Idle GPU / VRAM Overhead</strong></td>
-            <td class="col-hc"><span class="badge-yes">0% / 0 MB</span> Pure GDI/GDI+ + lazy D2D software</td>
-            <td>Chromium GPU compositor active</td>
-            <td>Chromium GPU compositor active</td>
-            <td>Browser GPU compositor active</td>
-          </tr>
-          <tr>
-            <td><strong>0% UI Overhead Mode</strong></td>
-            <td class="col-hc"><span class="badge-yes">HYPER MODE</span> Disables all 6 visual effects</td>
-            <td><span class="badge-no">NO</span></td>
-            <td><span class="badge-no">NO</span></td>
-            <td><span class="badge-no">NO</span></td>
-          </tr>
-          <tr>
-            <td><strong>Multi-Wave Agent Swarming</strong></td>
-            <td class="col-hc"><span class="badge-yes">SWARM V2</span> DAG waves, tier router, single VRAM swap, write-conflict guard</td>
-            <td><span class="badge-no">NO</span></td>
-            <td><span class="badge-part">BASIC</span> Single-agent loops</td>
-            <td><span class="badge-part">BASIC</span> Manual pipelines</td>
-          </tr>
-          <tr>
-            <td><strong>4K-8K Large-Codebase Coding</strong></td>
-            <td class="col-hc"><span class="badge-yes">CODE PAGER</span> AST-lite map, skeleton, zoom, search, surgical patch, masking</td>
-            <td><span class="badge-no">NO</span></td>
-            <td><span class="badge-no">NO</span> Dumps whole files</td>
-            <td><span class="badge-no">NO</span> Dumps whole files</td>
-          </tr>
-          <tr>
-            <td><strong>Computer Use + Git Worktrees</strong></td>
-            <td class="col-hc"><span class="badge-yes">4 MODES</span> Turbo/Review/Closed + live Git worktree workspace switcher</td>
-            <td><span class="badge-no">NO</span></td>
-            <td><span class="badge-part">PARTIAL</span> Plugins only</td>
-            <td><span class="badge-no">NO</span></td>
-          </tr>
-          <tr>
-            <td><strong>Strictly On-Demand Skills</strong></td>
-            <td class="col-hc"><span class="badge-yes">0 IDLE TOKENS</span> Antigravity <code>.md</code>/folder/<code>.zip</code>/<code>.rar</code> installer; loads only on <code>/skill</code></td>
-            <td><span class="badge-no">NO</span></td>
-            <td><span class="badge-part">PROMPT BLOAT</span> Always injected</td>
-            <td><span class="badge-part">MANUAL</span></td>
-          </tr>
-          <tr>
-            <td><strong>MCP Server Setup</strong></td>
-            <td class="col-hc"><span class="badge-yes">1-CLICK</span> Gallery + Clipboard JSON import + stdio &amp; HTTP JSON-RPC 2.0</td>
-            <td><span class="badge-part">MANUAL JSON</span></td>
-            <td><span class="badge-part">PARTIAL</span></td>
-            <td><span class="badge-part">PARTIAL</span></td>
-          </tr>
-          <tr>
-            <td><strong>Image &amp; Video Generation</strong></td>
-            <td class="col-hc"><span class="badge-yes">VISION STUDIO</span> Built-in <code>sd-cli.exe</code> + auto LLM VRAM pause (0 MB idle)</td>
-            <td><span class="badge-no">NO</span></td>
-            <td><span class="badge-no">NO</span></td>
-            <td><span class="badge-part">EXTERNAL</span> Requires ComfyUI/A1111</td>
-          </tr>
-          <tr>
-            <td><strong>Voice STT &amp; TTS</strong></td>
-            <td class="col-hc"><span class="badge-yes">BUILT-IN</span> Whisper.cpp + Windows SAPI5 / Piper neural voices (0 MB idle)</td>
-            <td><span class="badge-no">NO</span></td>
-            <td><span class="badge-part">LIMITED</span></td>
-            <td><span class="badge-part">BROWSER API</span></td>
-          </tr>
-          <tr>
-            <td><strong>HTML / Code Live Preview</strong></td>
-            <td class="col-hc"><span class="badge-yes">HYPER WEB</span> Lazy WebView2 COM loads 0 DLLs until you click Preview</td>
-            <td><span class="badge-no">NO</span></td>
-            <td>Always-on Chromium RAM tax</td>
-            <td>Browser tab</td>
-          </tr>
-          <tr>
-            <td><strong>True Offline Airgap Mode</strong></td>
-            <td class="col-hc"><span class="badge-yes">NATIVE</span> Cached Win32 Wi-Fi check + manual toggle; loopback always works</td>
-            <td><span class="badge-part">PARTIAL</span></td>
-            <td><span class="badge-part">PARTIAL</span></td>
-            <td><span class="badge-part">LOCALHOST</span></td>
-          </tr>
-          <tr>
-            <td><strong>Hardware Tuning &amp; Custom Engine</strong></td>
-            <td class="col-hc"><span class="badge-yes">FULL LAB</span> DXGI auto-tune, Polaris Turbo, offload lab + opt-in <code>hyper-engine.exe</code></td>
-            <td>Basic layer slider</td>
-            <td>Basic settings</td>
-            <td>Backend dependent</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-
-    <!-- FACTORY FRESH & BUILD -->
-    <div class="sec-head" id="build">
-      <h2>Factory-Fresh Release &amp; 1-Command Build</h2>
-      <span class="sec-meta">ZERO PRE-INSTALLED SKILLS - ZERO PERSONAL DATA - ZERO THIRD-PARTY LIBS</span>
-    </div>
-
-    <section class="bottom-grid">
-      <div class="panel box-pad">
-        <div class="panel-title">Four Clean Release Editions (v1.0.1)</div>
-        <div class="file-tree">
-<span class="hi">Hyper Chat v1.0.1 Releases</span>
-├── <span class="ok">factory.zip</span>   <span class="cm"># HyperChat.exe + README + LICENSE (0 skills, 0 bins)</span>
-├── <span class="ok">basic.zip</span>     <span class="cm"># + starter skills/, vision/, voice/, clean data/</span>
-├── <span class="ok">full.zip</span>      <span class="cm"># + hyper-engine.exe (experimental fast Vulkan backend)</span>
-└── <span class="ok">source.zip</span>    <span class="cm"># + full src/ and build.bat (rebuild locally)</span>
+    <!-- 4 RELEASE EDITIONS -->
+    <section class="sec reveal" id="releases">
+      <div class="sec-top">
+        <h2>Four Clean Release Editions (v1.0.1)</h2>
+        <span class="sec-sub">ZERO PERSONAL DATA - ZERO TELEMETRY - MIT LICENSE</span>
+      </div>
+      <div class="ed-grid">
+        <div class="card ed-card">
+          <div>
+            <div class="ed-top">
+              <span class="ed-name">factory.zip</span>
+              <span class="ed-size">0.81 MB</span>
+            </div>
+            <p class="ed-desc" style="margin-top:0.5rem;">Barebone factory-fresh: <code>HyperChat.exe</code>, <code>README.md</code>, <code>LICENSE</code>. Zero skills, zero pre-bundled runtimes.</p>
+          </div>
+          <a class="btn btn-primary" href="https://github.com/ss0m-lgtm/HyperChat/releases/download/v1.0.1/factory.zip">Download factory.zip</a>
         </div>
-        <ul class="clean-list">
-          <li><span>Pre-baked settings or chats</span><strong>0 (clean defaults in all 4)</strong></li>
-          <li><span>Telemetry / update daemons</span><strong>0 (100% local)</strong></li>
-          <li><span>External DLL dependencies</span><strong>0 for HyperChat.exe (/MT)</strong></li>
-          <li><span>Personal paths / profiles</span><strong>0 (audited every release)</strong></li>
-          <li><span>Default backend</span><strong>llama-server.exe (Vulkan/CPU)</strong></li>
-        </ul>
+
+        <div class="card ed-card">
+          <div>
+            <div class="ed-top">
+              <span class="ed-name">basic.zip</span>
+              <span class="ed-size">33.5 MB</span>
+            </div>
+            <p class="ed-desc" style="margin-top:0.5rem;">Adds starter <code>skills/</code>, <code>vision/</code> (<code>sd-cli.exe</code> + DLLs), <code>voice/</code> (<code>whisper-cli.exe</code> + DLLs), and clean empty <code>data/</code>.</p>
+          </div>
+          <a class="btn" href="https://github.com/ss0m-lgtm/HyperChat/releases/download/v1.0.1/basic.zip">Download basic.zip</a>
+        </div>
+
+        <div class="card ed-card">
+          <div>
+            <div class="ed-top">
+              <span class="ed-name">full.zip</span>
+              <span class="ed-size">33.9 MB</span>
+            </div>
+            <p class="ed-desc" style="margin-top:0.5rem;">Everything in <code>basic.zip</code> plus <code>hyper-engine.exe</code> for experimental Vulkan acceleration (~28 tok/s Qwen3.5 9B on RX 580).</p>
+          </div>
+          <a class="btn" href="https://github.com/ss0m-lgtm/HyperChat/releases/download/v1.0.1/full.zip">Download full.zip</a>
+        </div>
+
+        <div class="card ed-card">
+          <div>
+            <div class="ed-top">
+              <span class="ed-name">source.zip</span>
+              <span class="ed-size">34.1 MB</span>
+            </div>
+            <p class="ed-desc" style="margin-top:0.5rem;">Everything in <code>full.zip</code> plus the full zero-dependency C++20 <code>src/</code> tree and auto-detecting <code>build.bat</code>.</p>
+          </div>
+          <a class="btn" href="https://github.com/ss0m-lgtm/HyperChat/releases/download/v1.0.1/source.zip">Download source.zip</a>
+        </div>
       </div>
 
-      <div class="panel box-pad">
-        <div class="panel-title">Compile from Source (Windows x64, MSVC C++20)</div>
-        <div class="file-tree" id="build-cmd">git clone https://github.com/ss0m-lgtm/HyperChat.git
-cd HyperChat
-build.bat</div>
-        <div class="copy-bar">
-          <span style="font-size:12px;color:var(--ink-dim);">Auto-detects Visual Studio 2022+ / Build Tools via <code>vswhere.exe</code>.</span>
-          <button class="btn btn-secondary" id="copy-build" type="button">Copy Commands</button>
-        </div>
-
-        <div class="panel-title" style="margin-top:20px;">First Launch Steps</div>
-        <ul class="clean-list">
-          <li><span>1. Engine</span><strong>Drop llama-server.exe in llama\ (or use remote port)</strong></li>
-          <li><span>2. Models</span><strong>Click "No model" -&gt; + Install / Download Models (HF)</strong></li>
-          <li><span>3. Optional</span><strong>Install Vision, Voice, MCP, or /skills only if needed</strong></li>
-          <li><span>4. Shortcuts</span><strong>Ctrl+N new / Ctrl+K search / Ctrl+, settings / Ctrl+B sidebar</strong></li>
-        </ul>
+      <div class="card build-bar">
+        <pre class="build-code" id="build-cmd">git clone https://github.com/ss0m-lgtm/HyperChat.git &amp;&amp; cd HyperChat &amp;&amp; build.bat</pre>
+        <button class="btn" id="copy-btn" type="button">Copy Build Command</button>
       </div>
     </section>
 
     <footer>
-      <span>Hyper Chat - Native C++20 Win32 Local AI Client (MIT License) - Built by <a href="https://github.com/ss0m-lgtm">@ss0m-lgtm</a> &amp; <a href="https://github.com/gemini-code-assist">Gemini</a></span>
-      <span><a href="https://github.com/ss0m-lgtm/HyperChat">github.com/ss0m-lgtm/HyperChat</a> - <a href="https://github.com/ss0m-lgtm/HyperChat/releases/latest">Releases</a> - <a href="https://github.com/ss0m-lgtm/HyperEngine">HyperEngine</a></span>
+      <span>Hyper Chat - MIT License - Built by <a href="https://github.com/ss0m-lgtm">@ss0m-lgtm</a> &amp; <a href="https://github.com/gemini-code-assist">Gemini</a></span>
+      <span><a href="https://github.com/ss0m-lgtm/HyperChat">GitHub</a> - <a href="https://github.com/ss0m-lgtm/HyperChat/releases/latest">Releases</a> - <a href="https://github.com/ss0m-lgtm/HyperEngine">HyperEngine</a></span>
     </footer>
   </main>
 
+  <div class="lightbox" id="lightbox" aria-hidden="true">
+    <button class="lb-close" id="lb-close" type="button">Close (Esc)</button>
+    <picture>
+      <source srcset="screenshot-proof.webp" type="image/webp">
+      <img src="screenshot-proof.png" width="1892" height="812" loading="lazy" decoding="async" alt="Full size Windows Task Manager and Hyper Chat proof screenshot">
+    </picture>
+  </div>
+
   <script>
-    const METRICS = {
-      ram: {
-        max: 1000,
-        ticks: ["0 MB", "250 MB", "500 MB", "750 MB", "1,000 MB"],
-        rows: [
-          { name: "Hyper Chat", sub: "Native Win32 C++20", val: 9.1, label: "9.1 MB", hyper: true },
-          { name: "Jan / Cherry Studio", sub: "Electron + Chromium", val: 480, label: "~480 MB", hyper: false },
-          { name: "LM Studio", sub: "Electron + Chromium", val: 620, label: "~620 MB", hyper: false },
-          { name: "AnythingLLM", sub: "Electron + Node", val: 560, label: "~560 MB", hyper: false },
-          { name: "Open WebUI + Browser", sub: "Docker + Chrome Tab", val: 890, label: "~890 MB", hyper: false }
-        ]
-      },
-      disk: {
-        max: 1600,
-        ticks: ["0 MB", "400 MB", "800 MB", "1,200 MB", "1,600 MB"],
-        rows: [
-          { name: "Hyper Chat", sub: "Single static .exe", val: 1.8, label: "1.8 MB", hyper: true },
-          { name: "Jan / Cherry Studio", sub: "Electron install", val: 340, label: "~340 MB", hyper: false },
-          { name: "AnythingLLM", sub: "Electron + Node", val: 420, label: "~420 MB", hyper: false },
-          { name: "LM Studio", sub: "Electron + runtime", val: 540, label: "~540 MB", hyper: false },
-          { name: "Open WebUI + Browser", sub: "Container + browser", val: 1450, label: "~1,450 MB", hyper: false }
-        ]
-      },
-      gpu: {
-        max: 100,
-        ticks: ["0%", "Idle", "Compositor", "Browser GPU", "Heavy"],
-        rows: [
-          { name: "Hyper Chat", sub: "GDI / Hyper Mode", val: 0, label: "0% / 0 MB", hyper: true },
-          { name: "Jan / Cherry Studio", sub: "Chromium ANGLE/DX11", val: 28, label: "Active GPU", hyper: false },
-          { name: "LM Studio", sub: "Chromium ANGLE/DX11", val: 34, label: "Active GPU", hyper: false },
-          { name: "AnythingLLM", sub: "Chromium ANGLE/DX11", val: 30, label: "Active GPU", hyper: false },
-          { name: "Open WebUI + Browser", sub: "Full browser GPU proc", val: 46, label: "Active GPU", hyper: false }
-        ]
+    (function () {
+      const root = document.documentElement;
+      const btnTheme = document.getElementById('btn-theme');
+      const themeLbl = document.getElementById('theme-lbl');
+      const btnHyper = document.getElementById('btn-hyper');
+
+      function syncThemeBtn() {
+        const isDark = root.getAttribute('data-theme') !== 'light';
+        themeLbl.textContent = isDark ? 'Light' : 'Dark';
       }
-    };
+      syncThemeBtn();
 
-    function renderBars(key) {
-      const m = METRICS[key];
-      const ticksEl = document.getElementById("scale-ticks");
-      ticksEl.innerHTML = m.ticks.map(t => `<span>${t}</span>`).join("");
-      const c = document.getElementById("bars-container");
-      c.innerHTML = m.rows.map(r => {
-        const pct = r.val === 0 ? 0.6 : Math.min(100, (r.val / m.max) * 100);
-        const cls = r.hyper ? "hyper" : "other";
-        return `
-          <div class="bar-row">
-            <div class="bar-name">${r.name}<small>${r.sub}</small></div>
-            <div class="bar-track"><div class="bar-fill ${cls}" style="width:${pct}%"></div></div>
-            <div class="bar-val ${cls}">${r.label}</div>
-          </div>`;
-      }).join("");
-    }
-
-    document.querySelectorAll(".seg-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".seg-btn").forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        renderBars(btn.dataset.metric);
+      btnTheme.addEventListener('click', () => {
+        const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+        root.setAttribute('data-theme', next);
+        try { localStorage.setItem('hc_theme', next); } catch (e) {}
+        syncThemeBtn();
       });
-    });
 
-    function updateCalc(gb) {
-      const savedMb = 610; // ~620 MB Electron avg minus 9.1 MB Hyper Chat
-      const pct = ((savedMb / (gb * 1024)) * 100).toFixed(1);
-      const ctxBonus = gb <= 8 ? "room for +2K to +4K more KV context or extra offloaded layers" : "keeps background apps snappy while running larger quants";
-      document.getElementById("calc-readout").innerHTML =
-        `<strong>+${savedMb} MB FREED</strong><span>${pct}% of a ${gb} GB PC - ${ctxBonus}</span>`;
-    }
-
-    document.querySelectorAll(".ram-pill").forEach(pill => {
-      pill.addEventListener("click", () => {
-        document.querySelectorAll(".ram-pill").forEach(p => p.classList.remove("active"));
-        pill.classList.add("active");
-        updateCalc(Number(pill.dataset.gb));
-      });
-    });
-
-    const SUBSYSTEMS = [
-      {
-        name: "Core Chat & Hyper Mode",
-        cost: "9.1 MB RAM",
-        file: "src/main.cpp + src/ui_theme.hpp + src/emoji_render.hpp",
-        desc: "1:1 Llama Chat desktop shell built directly on Win32 GDI/GDI+ with cached Markdown layouts, collapsible code blocks (closed by default, zero scroll jump), QPC smooth scrolling, and a software Direct2D/WIC full-color emoji atlas that uses 0% GPU.",
-        idleRam: "9.1 MB WS / 3.5 MB Priv",
-        idleGpu: "0% GPU / 0 MB VRAM",
-        trigger: "Always responsive; Hyper Mode strips all 6 effects",
-        bullets: [
-          "Toggle off smooth scroll, transitions, pulse, hover, rounded AA, and rich surfaces for 0% UI overhead.",
-          "Hyper Context switch in the reasoning picker trims verbose replies to preserve 4K-8K context windows.",
-          "Direct2D DLL is not even loaded until a message renders an emoji."
-        ]
-      },
-      {
-        name: "Swarm v2 (DAG Sub-Agents)",
-        cost: "0 MB IDLE",
-        file: "src/agent_runtime.hpp + src/engine_manager.hpp",
-        desc: "Multi-wave local agent orchestration built for constrained consumer GPUs. Lead delegates subtasks with depends_on waves, tier auto-routing (fast / coder / smart), and parallel file-conflict protection.",
-        idleRam: "0 KB until swarm called",
-        idleGpu: "Auto-reaps idle worker (120s)",
-        trigger: "Runs all waves in 1 VRAM swap",
-        bullets: [
-          "Auto-applies q8_0 KV cache on multi-slot worker pools to cut KV VRAM by ~50%.",
-          "Shared byte-identical prompt prefix + cache_prompt: true maximizes KV-cache reuse across workers.",
-          "SwarmWriteGuard blocks sibling workers in the same wave from overwriting each other's edits.",
-          "Streams live worker cards to the UI and caps Lead return size while saving full logs to data/swarm_logs/."
-        ]
-      },
-      {
-        name: "Experimental Code Pager",
-        cost: "0 MB IDLE",
-        file: "src/code_pager.hpp",
-        desc: "Low-context coding engine allowing 4K-8K local models to navigate and surgically patch multi-thousand-line codebases without overflowing context or using Tree-sitter/Python.",
-        idleRam: "0 KB until tool invoked",
-        idleGpu: "0% GPU (pure C++20 scanner)",
-        trigger: "Opt-in toggle in Agent & Tools",
-        bullets: [
-          "5 token-budgeted tools: code_map, code_skeleton (8-15x smaller), code_zoom, code_search, code_patch.",
-          "Smart read_file guard auto-skeletonizes files >150 lines instead of dumping 16 KB raw text.",
-          "Multi-turn observation masking compresses older tool responses into 1-line receipts."
-        ]
-      },
-      {
-        name: "Computer Use + Git Worktrees",
-        cost: "0 MB IDLE",
-        file: "src/agent_runtime.hpp + src/git_worktree.hpp",
-        desc: "Controlled filesystem and shell access with 4 safety tiers plus built-in Git worktree switching so agents can work in isolated branches without touching your main checkout.",
-        idleRam: "0 KB (off by default)",
-        idleGpu: "0% GPU",
-        trigger: "Workspace pill & Settings",
-        bullets: [
-          "4 modes: Turbo, Request Review, Closed Turbo, and Closed Request with per-agent approval modals.",
-          "Switch, create (+ New Worktree Branch), or clean up Git worktrees right from the sidebar footer.",
-          "Every approval prompt identifies which Lead or Swarm worker requested the file or command."
-        ]
-      },
-      {
-        name: "On-Demand /skills (Antigravity)",
-        cost: "0 TOKENS IDLE",
-        file: "src/skill_installer.hpp + src/storage.hpp",
-        desc: "Factory-fresh builds ship with zero pre-installed skills. Skills are never injected into the system prompt unless you explicitly invoke /skillname in the composer.",
-        idleRam: "0 KB / 0 context tokens",
-        idleGpu: "0% GPU",
-        trigger: "Type / in composer or drag-drop",
-        bullets: [
-          "Install single .md files, full Antigravity skill folders (SKILL.md + companions), multi-skill packs, or .zip/.rar/.7z archives.",
-          "Drag-and-drop archives or folders directly onto Settings -> Agent & Tools.",
-          "Swarm sub-agents can also load skills on demand for specialized roles."
-        ]
-      },
-      {
-        name: "Hyper Web (Preview Browser)",
-        cost: "0 DLLs IDLE",
-        file: "src/hyper_web.hpp",
-        desc: "Built-in instant HTML and code preview browser powered by lazy WebView2 COM vtables. Unlike Electron apps, zero Chromium processes or DLLs exist while you chat.",
-        idleRam: "0 MB / 0 WebView2 procs",
-        idleGpu: "0% GPU at idle",
-        trigger: "Loads only on Preview click",
-        bullets: [
-          "Click Preview on any HTML/CSS/JS code block to inspect live output inside Hyper Chat.",
-          "Zero background WebView2 processes verified at idle before first launch.",
-          "Cleanly releases COM interfaces when the preview window closes."
-        ]
-      },
-      {
-        name: "Vision Studio (Image & Video)",
-        cost: "0 MB IDLE",
-        file: "src/vision_engine.hpp + src/vision_panel.hpp",
-        desc: "Built-in local image and video generation studio backed by stable-diffusion.cpp (sd-cli.exe) with curated Hugging Face presets, custom folder scanning, and 3 clean sub-tabs (Create / Models / Tune).",
-        idleRam: "0 MB / 0 sd-cli procs",
-        idleGpu: "Auto-pauses LLM to free VRAM",
-        trigger: "Spawns sd-cli.exe only on Generate",
-        bullets: [
-          "1-click installer for Vulkan/CPU sd-cli.exe plus SD 1.5, SDXL, FLUX, and Wan video models.",
-          "Automatically pauses llama-server on <=12 GB GPUs so diffusion has full VRAM, then resumes cleanly.",
-          "Saves outputs and generation metadata directly into data/vision_outputs/."
-        ]
-      },
-      {
-        name: "Voice STT & TTS",
-        cost: "0 MB IDLE",
-        file: "src/voice_engine.hpp",
-        desc: "Push-to-talk speech-to-text in the main chat composer via Whisper.cpp plus 100% offline read-aloud via built-in Windows SAPI5 or optional Piper neural ONNX voices.",
-        idleRam: "0 MB until Mic/Speak clicked",
-        idleGpu: "0% GPU at idle",
-        trigger: "Composer Mic & Speak button",
-        bullets: [
-          "Download whisper-cli.exe and 6 Whisper GGML models (Tiny through Large-v3-Turbo) right in Settings -> Voice.",
-          "Windows SAPI5 works out of the box with 0 MB downloads and 100% offline operation.",
-          "Optional Piper neural voices download automatically with matching .onnx.json configs."
-        ]
-      },
-      {
-        name: "1-Click MCP & Offline Airgap",
-        cost: "0 MB IDLE",
-        file: "src/mcp_client.hpp + src/http_client.hpp",
-        desc: "Real JSON-RPC 2.0 MCP client supporting both local stdio servers (Job-Object managed) and remote HTTP endpoints, paired with native Windows offline detection and manual airgap mode.",
-        idleRam: "0 MB until MCP enabled",
-        idleGpu: "0% GPU",
-        trigger: "Settings -> MCP / General",
-        bullets: [
-          "1-Click MCP Gallery plus Paste JSON Config (imports standard Claude Desktop / Cursor JSON).",
-          "Cached 3s INetworkListManager Wi-Fi detection + manual Offline mode switch.",
-          "Loopback 127.0.0.1 always stays open; remote requests fail in 0 ms when offline."
-        ]
-      },
-      {
-        name: "Hardware Auto-Tuner & Hyper-Engine",
-        cost: "AUTO DXGI",
-        file: "src/hw_detect.hpp + src/engine_manager.hpp",
-        desc: "Detects GPU vendor/VRAM via DXGI, RAM, CPU cores, and AVX2 on first launch to pick optimal llama-server flags automatically, with a full Performance Lab and opt-in experimental hyper-engine.exe support.",
-        idleRam: "Native Win32 DXGI probe",
-        idleGpu: "0% GPU overhead",
-        trigger: "Auto on boot / Settings -> Perf",
-        bullets: [
-          "Auto-applies Polaris Turbo Vulkan flags on AMD RX 400/500 cards and low-RAM -cram caps on 8 GB systems.",
-          "Full manual offloading controls: -ngl, KV quant, MoE CPU offload, -ot tensor overrides, dio/mmap/mlock.",
-          "Opt-in Experimental Hyper-Engine card with Auto fallback to llama-server.exe and on-demand probe."
-        ]
+      function syncHyperBtn() {
+        const on = root.getAttribute('data-hyper') === '1';
+        btnHyper.setAttribute('aria-pressed', on ? 'true' : 'false');
       }
-    ];
+      syncHyperBtn();
 
-    function renderSubsystem(idx) {
-      const listEl = document.getElementById("sub-list");
-      listEl.innerHTML = SUBSYSTEMS.map((s, i) => `
-        <button class="sub-item ${i === idx ? "active" : ""}" data-idx="${i}" type="button">
-          <span>${s.name}</span>
-          <span class="sub-cost">${s.cost}</span>
-        </button>`).join("");
-      listEl.querySelectorAll(".sub-item").forEach(btn => {
-        btn.addEventListener("click", () => renderSubsystem(Number(btn.dataset.idx)));
+      btnHyper.addEventListener('click', () => {
+        const on = root.getAttribute('data-hyper') === '1';
+        if (on) root.removeAttribute('data-hyper');
+        else root.setAttribute('data-hyper', '1');
+        try { localStorage.setItem('hc_hyper', on ? '0' : '1'); } catch (e) {}
+        syncHyperBtn();
       });
 
-      const s = SUBSYSTEMS[idx];
-      document.getElementById("sub-detail").innerHTML = `
-        <div>
-          <div class="sub-top-bar">
-            <h3>${s.name}</h3>
-            <span class="sub-file">${s.file}</span>
-          </div>
-          <p class="sub-desc" style="margin-top:14px;">${s.desc}</p>
-          <div class="sub-specs" style="margin-top:16px;">
-            <div class="spec-box"><div class="sl">Idle Memory</div><div class="sv">${s.idleRam}</div></div>
-            <div class="spec-box"><div class="sl">Idle GPU</div><div class="sv">${s.idleGpu}</div></div>
-            <div class="spec-box"><div class="sl">Activation</div><div class="sv">${s.trigger}</div></div>
-          </div>
-          <ul class="sub-bullets" style="margin-top:16px;">
-            ${s.bullets.map(b => `<li>${b}</li>`).join("")}
-          </ul>
-        </div>
-        <div class="idle-gauge">
-          <span>TOTAL IDLE SYSTEM FOOTPRINT WITH ALL 10 SUBSYSTEMS BUILT IN:</span>
-          <span class="ok-dot">9.1 MB RAM | 0% GPU | 0 EXTRA PROCESSES</span>
-        </div>`;
-    }
+      // Scroll reveals
+      const reveals = document.querySelectorAll('.reveal:not(.in)');
+      if ('IntersectionObserver' in window) {
+        const io = new IntersectionObserver((entries) => {
+          entries.forEach((en) => {
+            if (en.isIntersecting) { en.target.classList.add('in'); io.unobserve(en.target); }
+          });
+        }, { threshold: 0.08 });
+        reveals.forEach((el) => io.observe(el));
+      } else {
+        reveals.forEach((el) => el.classList.add('in'));
+      }
 
-    document.getElementById("copy-build").addEventListener("click", () => {
-      const txt = document.getElementById("build-cmd").innerText;
-      navigator.clipboard?.writeText(txt).then(() => {
-        const b = document.getElementById("copy-build");
-        b.textContent = "Copied";
-        setTimeout(() => { b.textContent = "Copy Commands"; }, 1400);
+      // Safe DOM helper (zero innerHTML)
+      function el(tag, cls, text) {
+        const n = document.createElement(tag);
+        if (cls) n.className = cls;
+        if (text !== undefined) n.textContent = text;
+        return n;
+      }
+
+      // Proportional Overhead Bars
+      const METRICS = {
+        ram: {
+          max: 950,
+          rows: [
+            { name: 'Hyper Chat', sub: 'Win32 C++20 UI', val: 2.3, label: '2.3 MB', hc: true },
+            { name: 'Jan / Cherry', sub: 'Electron', val: 480, label: '~480 MB', hc: false },
+            { name: 'AnythingLLM', sub: 'Electron + Node', val: 560, label: '~560 MB', hc: false },
+            { name: 'LM Studio', sub: 'Electron', val: 620, label: '~620 MB', hc: false },
+            { name: 'Open WebUI', sub: 'Docker + Browser', val: 890, label: '~890 MB', hc: false }
+          ]
+        },
+        disk: {
+          max: 1500,
+          rows: [
+            { name: 'Hyper Chat', sub: 'Single .exe', val: 1.8, label: '1.8 MB', hc: true },
+            { name: 'Jan / Cherry', sub: 'Electron bundle', val: 340, label: '~340 MB', hc: false },
+            { name: 'AnythingLLM', sub: 'Electron bundle', val: 420, label: '~420 MB', hc: false },
+            { name: 'LM Studio', sub: 'Electron bundle', val: 540, label: '~540 MB', hc: false },
+            { name: 'Open WebUI', sub: 'Image + Browser', val: 1450, label: '~1.45 GB', hc: false }
+          ]
+        },
+        gpu: {
+          max: 100,
+          rows: [
+            { name: 'Hyper Chat', sub: 'Pure GDI / Hyper', val: 0, label: '0% / 0 MB', hc: true },
+            { name: 'Jan / Cherry', sub: 'Chromium ANGLE', val: 30, label: 'Compositor', hc: false },
+            { name: 'AnythingLLM', sub: 'Chromium ANGLE', val: 32, label: 'Compositor', hc: false },
+            { name: 'LM Studio', sub: 'Chromium ANGLE', val: 38, label: 'Compositor', hc: false },
+            { name: 'Open WebUI', sub: 'Full browser GPU', val: 48, label: 'Browser GPU', hc: false }
+          ]
+        }
+      };
+
+      const barsBox = document.getElementById('bars');
+      function renderBars(key) {
+        const m = METRICS[key];
+        barsBox.textContent = '';
+        const fills = [];
+        m.rows.forEach((r) => {
+          const row = el('div', 'bar-row');
+          const lbl = el('div', 'bar-lbl', r.name);
+          lbl.appendChild(el('small', '', r.sub));
+          const track = el('div', 'track');
+          const fill = el('div', 'fill ' + (r.hc ? 'hc' : 'other'));
+          track.appendChild(fill);
+          const num = el('div', 'bar-num ' + (r.hc ? 'hc' : 'other'), r.label);
+          row.append(lbl, track, num);
+          barsBox.appendChild(row);
+          const pct = r.val === 0 ? 1 : Math.max(1.2, Math.min(100, (r.val / m.max) * 100));
+          fills.push({ node: fill, pct });
+        });
+        requestAnimationFrame(() => {
+          fills.forEach((f) => { f.node.style.width = f.pct + '%'; });
+        });
+      }
+
+      document.querySelectorAll('.seg button').forEach((b) => {
+        b.addEventListener('click', () => {
+          document.querySelectorAll('.seg button').forEach((x) => {
+            x.classList.remove('active');
+            x.setAttribute('aria-selected', 'false');
+          });
+          b.classList.add('active');
+          b.setAttribute('aria-selected', 'true');
+          renderBars(b.dataset.metric);
+        });
       });
-    });
+      renderBars('ram');
 
-    renderBars("ram");
-    updateCalc(8);
-    renderSubsystem(0);
+      // RAM Reclaimed calculator
+      const reclaimMb = document.getElementById('reclaim-mb');
+      const reclaimSub = document.getElementById('reclaim-sub');
+      function setRam(gb) {
+        const saved = 615;
+        const pct = ((saved / (gb * 1024)) * 100).toFixed(1);
+        reclaimMb.textContent = '+' + saved + ' MB FREED';
+        reclaimSub.textContent = pct + '% of a ' + gb + ' GB PC returned to LLM + KV';
+      }
+      document.querySelectorAll('#ram-pills .pill').forEach((p) => {
+        p.addEventListener('click', () => {
+          document.querySelectorAll('#ram-pills .pill').forEach((x) => x.classList.remove('active'));
+          p.classList.add('active');
+          setRam(Number(p.dataset.gb));
+        });
+      });
+
+      // Interactive Task Manager Spotlight + Lightbox
+      const SPOTS = {
+        ui:    { l: '0.5%',  t: '35.5%', w: '44%', h: '3.2%', note: 'HyperChat.exe alone: 2.3 MB RAM, 0.1% CPU, 0% GPU.' },
+        total: { l: '0.5%',  t: '30.0%', w: '44%', h: '8.8%', note: 'HyperChat.exe + hyper-engine.exe serving Qwen3.5 9B combined: 128.7 MB (Discord above: 287.1 MB).' },
+        tps:   { l: '59.8%', t: '44.5%', w: '18%', h: '4.2%', note: 'Qwen3.5 9B Q4_K_M streaming at 28.26 tok/s on RX 580 2048SP with 2 tools and file attachment.' }
+      };
+      const ring = document.getElementById('callout-ring');
+      const proofNote = document.getElementById('proof-note');
+      document.querySelectorAll('#proof-chips .pill').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('#proof-chips .pill').forEach((x) => x.classList.remove('active'));
+          const k = btn.dataset.spot;
+          if (k === 'clear' || !SPOTS[k]) {
+            ring.classList.remove('show');
+            proofNote.textContent = 'Less than half of Discord (287.1 MB) in the same Task Manager.';
+            return;
+          }
+          btn.classList.add('active');
+          const s = SPOTS[k];
+          ring.style.left = s.l; ring.style.top = s.t; ring.style.width = s.w; ring.style.height = s.h;
+          ring.classList.add('show');
+          proofNote.textContent = s.note;
+        });
+      });
+
+      const lb = document.getElementById('lightbox');
+      const stage = document.getElementById('proof-stage');
+      function openLb() { lb.classList.add('open'); lb.setAttribute('aria-hidden', 'false'); }
+      function closeLb() { lb.classList.remove('open'); lb.setAttribute('aria-hidden', 'true'); }
+      stage.addEventListener('click', openLb);
+      stage.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openLb(); } });
+      document.getElementById('lb-close').addEventListener('click', closeLb);
+      lb.addEventListener('click', (e) => { if (e.target === lb) closeLb(); });
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLb(); });
+
+      // Subsystems Explorer
+      const SUBS = [
+        {
+          name: 'Hyper Mode & Core UI',
+          badge: '2.3 MB',
+          file: 'src/main.cpp + src/emoji_render.hpp',
+          desc: 'Native Win32 GDI/GDI+ chat shell with collapsible code blocks (closed by default, zero scroll jump), cached Markdown, and a software Direct2D/WIC color emoji atlas.',
+          pts: [
+            'Hyper Mode disables all 6 visual effects for 0% UI overhead during inference.',
+            'Context Guard automatically trims overflowing prompts so small 4K-8K windows never cut off mid-sentence.',
+            'Direct2D DLL stays unloaded until an emoji is rendered.'
+          ],
+          idle: 'Idle cost: 2.3 MB RAM, 0% GPU',
+          trigger: 'Always instant'
+        },
+        {
+          name: 'Swarm v2 (DAG Agents)',
+          badge: '0 MB IDLE',
+          file: 'src/agent_runtime.hpp + src/engine_manager.hpp',
+          desc: 'Multi-wave sub-agent orchestration built for single consumer GPUs with automatic tier routing (fast, coder, smart) and file conflict protection.',
+          pts: [
+            'Executes all depends_on waves in a single VRAM swap cycle and auto-reaps idle workers after 120s.',
+            'Multi-slot worker pools auto-switch KV cache to q8_0 (~50% less KV VRAM).',
+            'SwarmWriteGuard prevents sibling workers from overwriting the same file.'
+          ],
+          idle: 'Idle cost: 0 KB / 0 workers',
+          trigger: 'Active only during swarm'
+        },
+        {
+          name: '4K-8K Code Pager',
+          badge: '0 MB IDLE',
+          file: 'src/code_pager.hpp',
+          desc: 'Zero-dependency C++20 structural codebase indexer letting small 4K-8K local models navigate and surgically patch multi-thousand-line projects.',
+          pts: [
+            '5 token-budgeted tools: code_map, code_skeleton (8-15x smaller), code_zoom, code_search, code_patch.',
+            'Smart read_file guard auto-skeletonizes files over 150 lines.',
+            'Observation masking compresses older tool responses into 1-line receipts.'
+          ],
+          idle: 'Idle cost: 0 KB (no Tree-sitter/Python)',
+          trigger: 'Opt-in in Agent & Tools'
+        },
+        {
+          name: 'Computer Use + Worktrees',
+          badge: '0 MB IDLE',
+          file: 'src/agent_runtime.hpp + src/git_worktree.hpp',
+          desc: 'Controlled filesystem and command execution with 4 safety tiers plus built-in Git worktree switching from the sidebar footer.',
+          pts: [
+            'Turbo, Request Review, Closed Turbo, and Closed Request modes with per-agent approval modals.',
+            'Spin up, switch, or clean up isolated Git worktrees without leaving Hyper Chat.',
+            'Every approval prompt names the exact Lead or Swarm worker requesting access.'
+          ],
+          idle: 'Idle cost: 0 KB (off by default)',
+          trigger: 'Sidebar workspace pill'
+        },
+        {
+          name: 'On-Demand /skills & MCP',
+          badge: '0 TOKENS',
+          file: 'src/skill_installer.hpp + src/mcp_client.hpp',
+          desc: 'Zero prompt bloat: skills load strictly when you type /skillname, alongside a 1-click MCP gallery and clipboard JSON importer.',
+          pts: [
+            'Drag-and-drop .md files, Antigravity skill folders (SKILL.md + companions), .zip, .rar, or .7z archives.',
+            'Real JSON-RPC 2.0 MCP client supporting Job-Object managed stdio servers and HTTP endpoints.',
+            'Imports standard Claude Desktop / Cursor MCP JSON directly from clipboard.'
+          ],
+          idle: 'Idle cost: 0 tokens / 0 servers',
+          trigger: 'Type / or enable MCP'
+        },
+        {
+          name: 'Vision Studio',
+          badge: '0 MB IDLE',
+          file: 'src/vision_engine.hpp + src/vision_panel.hpp',
+          desc: 'Built-in local image and video studio powered by stable-diffusion.cpp (sd-cli.exe) with SD 1.5, SDXL, FLUX, and Wan video support.',
+          pts: [
+            'Automatically pauses llama-server on <=12 GB GPUs so diffusion gets full VRAM, then resumes cleanly.',
+            '1-click engine and curated Hugging Face model downloads plus external folder scanning.',
+            'Saves outputs and generation metadata directly to data/vision_outputs/.'
+          ],
+          idle: 'Idle cost: 0 MB / 0 sd-cli procs',
+          trigger: 'Spawns only on Generate'
+        },
+        {
+          name: 'Voice STT & TTS',
+          badge: '0 MB IDLE',
+          file: 'src/voice_engine.hpp',
+          desc: 'Push-to-talk speech-to-text in the composer via Whisper.cpp plus 100% offline read-aloud via built-in Windows SAPI5 or optional Piper neural voices.',
+          pts: [
+            'Download whisper-cli.exe and 6 Whisper GGML models directly in Settings -> Voice.',
+            'Windows SAPI5 TTS works offline out of the box with 0 MB extra downloads.',
+            'Composer Mic button and per-message Speak/Stop controls.'
+          ],
+          idle: 'Idle cost: 0 MB / 0 audio handles',
+          trigger: 'Loads only on Mic/Speak'
+        },
+        {
+          name: 'Hyper Web, Offline & Hyper-Engine',
+          badge: '0 DLLs IDLE',
+          file: 'src/hyper_web.hpp + src/http_client.hpp',
+          desc: 'Lazy COM WebView2 HTML preview, native Windows offline airgap mode, DXGI hardware auto-tuning, and opt-in experimental hyper-engine.exe acceleration.',
+          pts: [
+            'Hyper Web loads 0 WebView2 DLLs until you click Preview on a code block and releases on close.',
+            'Offline mode detects Windows Wi-Fi status (3s cache) + manual airgap switch; 127.0.0.1 stays open.',
+            'Experimental Hyper-Engine auto-probes in ~5 ms and falls back safely to llama-server.exe.'
+          ],
+          idle: 'Idle cost: 0 WebView2 / 0 network calls',
+          trigger: 'Preview / Offline / Perf'
+        }
+      ];
+
+      const subNav = document.getElementById('sub-nav');
+      const subPane = document.getElementById('sub-pane');
+      const subTitle = document.getElementById('sub-title');
+      const subFile = document.getElementById('sub-file');
+      const subDesc = document.getElementById('sub-desc');
+      const subPts = document.getElementById('sub-pts');
+      const subIdle = document.getElementById('sub-idle');
+      const subTrigger = document.getElementById('sub-trigger');
+
+      let activeSub = 0;
+      function setSub(idx, animate) {
+        activeSub = idx;
+        subNav.querySelectorAll('.sub-btn').forEach((b, i) => {
+          b.classList.toggle('active', i === idx);
+          b.setAttribute('aria-selected', i === idx ? 'true' : 'false');
+        });
+        const apply = () => {
+          const s = SUBS[idx];
+          subTitle.textContent = s.name;
+          subFile.textContent = s.file;
+          subDesc.textContent = s.desc;
+          subPts.textContent = '';
+          s.pts.forEach((pt) => subPts.appendChild(el('li', '', pt)));
+          subIdle.textContent = s.idle;
+          subTrigger.textContent = s.trigger;
+          subPane.classList.remove('fade');
+        };
+        if (animate && root.getAttribute('data-hyper') !== '1') {
+          subPane.classList.add('fade');
+          setTimeout(apply, 110);
+        } else {
+          apply();
+        }
+      }
+
+      SUBS.forEach((s, i) => {
+        const b = el('button', 'sub-btn' + (i === 0 ? ' active' : ''));
+        b.type = 'button';
+        b.setAttribute('role', 'tab');
+        b.setAttribute('aria-selected', i === 0 ? 'true' : 'false');
+        b.append(el('span', '', s.name), el('span', 'tag-ok', s.badge));
+        b.addEventListener('click', () => { if (i !== activeSub) setSub(i, true); });
+        subNav.appendChild(b);
+      });
+      setSub(0, false);
+
+      // Copy build command
+      const copyBtn = document.getElementById('copy-btn');
+      copyBtn.addEventListener('click', () => {
+        const txt = document.getElementById('build-cmd').textContent;
+        if (navigator.clipboard) {
+          navigator.clipboard.writeText(txt).then(() => {
+            copyBtn.textContent = 'Copied';
+            setTimeout(() => { copyBtn.textContent = 'Copy Build Command'; }, 1400);
+          });
+        }
+      });
+    })();
   </script>
 </body>
 </html>

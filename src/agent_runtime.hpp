@@ -648,7 +648,7 @@ inline std::string extract_xml_tag(const std::string& block, const std::string& 
     return html_to_plain_text(decode_xml_entities(inner), 320);
 }
 
-inline std::string run_web_search(const std::string& query) {
+inline std::string run_web_search(const std::string& query, size_t max_chars = 3200) {
     if (query.empty()) return "Error: empty search query.";
 
     struct SearchHit { std::string title, url, snippet, source; };
@@ -761,18 +761,109 @@ inline std::string run_web_search(const std::string& query) {
         if (!hits[i].url.empty()) oss << "   URL: " << hits[i].url << "\n";
         if (!hits[i].snippet.empty()) oss << "   " << hits[i].snippet << "\n";
     }
-    return oss.str();
+    std::string out = oss.str();
+    if (max_chars > 32 && out.size() > max_chars) {
+        out = out.substr(0, max_chars - 16) + "\n...[truncated]";
+    }
+    return out;
 }
 
-inline std::string run_fetch_url(const std::string& url) {
+inline std::string run_fetch_url(const std::string& url, size_t max_chars = 4800) {
     if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
         return "Error: URL must start with http:// or https://";
     }
     auto r = http_request("GET", url, "", 12000);
     if (r.status != 200) return "Failed to fetch URL (HTTP " + std::to_string(r.status) + " " + r.error + ").";
-    std::string txt = html_to_plain_text(r.body, 7500);
+    std::string txt = html_to_plain_text(r.body, max_chars);
     if (txt.empty()) return "(Page returned empty readable text)";
     return txt;
+}
+
+inline int estimate_prompt_tokens_conservative(const std::string& s) {
+    if (s.empty()) return 0;
+    return std::max(1, (int)((s.size() * 10 + 32) / 33)); // ~3.3 chars/token for code/URLs/JSON
+}
+
+inline int estimate_messages_tokens(const Json& api_msgs) {
+    if (!api_msgs.is_array()) return 0;
+    int total = 16;
+    for (const auto& m : api_msgs.aval) {
+        total += estimate_prompt_tokens_conservative(m.at("role").as_str());
+        total += estimate_prompt_tokens_conservative(m.at("content").as_str());
+        total += 8;
+    }
+    return total;
+}
+
+inline bool fit_messages_to_ctx(Json& api_msgs, int effective_ctx, int reserve_output_tokens = 768) {
+    if (!api_msgs.is_array() || api_msgs.aval.empty()) return false;
+    int safe_ctx = std::max(512, effective_ctx);
+    int reserve = std::min(std::max(128, reserve_output_tokens), safe_ctx / 3);
+    int max_in = std::max(256, safe_ctx - reserve);
+    if (estimate_messages_tokens(api_msgs) <= max_in) return false;
+
+    bool changed = false;
+
+    // Pass 1: Compress prior <tool_response> messages strictly before the latest message
+    for (size_t i = 0; i + 1 < api_msgs.aval.size(); ++i) {
+        std::string c = api_msgs.aval[i].at("content").as_str();
+        if (c.size() > 260 && c.find("<tool_response") != std::string::npos) {
+            api_msgs.aval[i]["content"] = "[Prior tool output compressed to fit context window]";
+            changed = true;
+        }
+    }
+    if (estimate_messages_tokens(api_msgs) <= max_in) return changed;
+
+    // Pass 2: Drop oldest non-system messages while keeping system (if any) and at least the final 2 non-system messages
+    size_t start_idx = (api_msgs.aval[0].at("role").as_str() == "system") ? 1 : 0;
+    int dropped = 0;
+    while (estimate_messages_tokens(api_msgs) > max_in && api_msgs.aval.size() > start_idx + 2) {
+        api_msgs.aval.erase(api_msgs.aval.begin() + (ptrdiff_t)start_idx);
+        ++dropped;
+        changed = true;
+    }
+    if (dropped > 0 && start_idx == 1) {
+        std::string sys = api_msgs.aval[0].at("content").as_str();
+        const std::string note = "\n[Note: earlier turns trimmed to keep output headroom in active context.]";
+        if (sys.find("[Note: earlier turns trimmed") == std::string::npos &&
+            estimate_messages_tokens(api_msgs) + estimate_prompt_tokens_conservative(note) <= max_in) {
+            api_msgs.aval[0]["content"] = sys + note;
+        }
+    }
+    if (estimate_messages_tokens(api_msgs) <= max_in) return changed;
+
+    // Pass 3: Shrink the longest non-system message down to fit max_in (keeping >=400 chars where possible)
+    const std::string suffix = "\n...[truncated to preserve response headroom]";
+    for (int iter = 0; iter < 12 && estimate_messages_tokens(api_msgs) > max_in; ++iter) {
+        size_t best_idx = api_msgs.aval.size();
+        size_t best_len = 0;
+        for (size_t i = start_idx; i < api_msgs.aval.size(); ++i) {
+            size_t len = api_msgs.aval[i].at("content").as_str().size();
+            if (len > best_len) { best_len = len; best_idx = i; }
+        }
+        if (best_idx == api_msgs.aval.size() || best_len <= 400) break;
+        int over_tok = estimate_messages_tokens(api_msgs) - max_in;
+        size_t cut_chars = (size_t)std::max(120, over_tok * 4);
+        size_t target_len = (best_len > cut_chars + 400) ? (best_len - cut_chars) : 400;
+        if (target_len > suffix.size()) target_len -= suffix.size();
+        std::string c = api_msgs.aval[best_idx].at("content").as_str();
+        api_msgs.aval[best_idx]["content"] = c.substr(0, target_len) + suffix;
+        changed = true;
+    }
+
+    // Last resort: shrink system prompt tail if still over max_in
+    if (start_idx == 1 && estimate_messages_tokens(api_msgs) > max_in) {
+        std::string sys = api_msgs.aval[0].at("content").as_str();
+        int over_tok = estimate_messages_tokens(api_msgs) - max_in;
+        size_t cut_chars = (size_t)std::max(80, over_tok * 4);
+        if (sys.size() > 256) {
+            size_t target_len = (sys.size() > cut_chars + 256) ? (sys.size() - cut_chars) : 256;
+            if (target_len > suffix.size()) target_len -= suffix.size();
+            api_msgs.aval[0]["content"] = sys.substr(0, target_len) + suffix;
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 inline std::string build_hyper_context_instructions(bool hyper_context) {
@@ -1153,12 +1244,14 @@ inline std::string execute_tool_call(
     if (tc.name == "web_search") {
         if (!s.web_access_enabled) { status_out = "denied"; return "Web Access is disabled in Settings -> MCP."; }
         if (is_offline_effective()) { status_out = "offline"; return "Offline mode: web search is unavailable without internet. Answer using local knowledge or local workspace tools."; }
-        return run_web_search(tc.args.at("query").as_str());
+        int eff_ctx = engine.current_active_ctx(paths, s, hw);
+        return run_web_search(tc.args.at("query").as_str(), eff_ctx <= 4096 ? 2000 : 3200);
     }
     if (tc.name == "fetch_url") {
         if (!s.web_access_enabled) { status_out = "denied"; return "Web Access is disabled in Settings -> MCP."; }
         if (is_offline_effective()) { status_out = "offline"; return "Offline mode: web fetching is unavailable without internet."; }
-        return run_fetch_url(tc.args.at("url").as_str());
+        int eff_ctx = engine.current_active_ctx(paths, s, hw);
+        return run_fetch_url(tc.args.at("url").as_str(), eff_ctx <= 4096 ? 2600 : 4800);
     }
 
     // --- MCP TOOLS ---

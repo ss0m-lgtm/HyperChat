@@ -6,7 +6,7 @@ No Electron. No Chromium. No Node.js. No Python. No Docker. No background GPU co
 
 Every popular local AI desktop app wraps a full web browser around a chat box and burns 350-900 MB of RAM plus GPU memory before you type a single token. **Hyper Chat** is a single static-CRT Windows executable (`HyperChat.exe`, ~1.8 MB) built directly on Win32, GDI/GDI+, WinHTTP, and DXGI - engineered so 100% of your hardware goes to inference instead of UI bloat.
 
-[Live GitHub Pages Showcase](https://ss0m-lgtm.github.io/HyperChat/) | [Download Fresh v1.0.0](https://github.com/ss0m-lgtm/HyperChat/releases/latest) | [Build from Source](#build-from-source)
+[Live GitHub Pages Showcase](https://ss0m-lgtm.github.io/HyperChat/) | [Download v1.0.1](https://github.com/ss0m-lgtm/HyperChat/releases/latest) | [Build from Source](#build-from-source)
 
 ---
 
@@ -87,17 +87,22 @@ Small local models normally choke when trying to read 1,000+ line source files. 
 
 ---
 
-## Factory-Fresh Release Guarantee
+## Release Editions (v1.0.1)
 
-Every release archive (`HyperChat-vX.Y.Z-win64.zip`) ships completely clean:
-- **Zero pre-installed skills** (`skills/` starts empty)
-- **Zero pre-baked `settings.json`, conversations, or personal paths**
-- **Zero bundled models, browsers, or background runtimes**
-- Pure factory defaults: dark theme, hardware auto-detected on your PC, and every optional engine (GGUF models from Hugging Face, `sd-cli.exe` Vision models, `whisper-cli.exe` / Piper Voice models) downloaded only if and when you click install.
+Hyper Chat ships in 4 release archives on [GitHub Releases](https://github.com/ss0m-lgtm/HyperChat/releases/latest):
+
+| Archive | Contents | Best For |
+| :--- | :--- | :--- |
+| **`factory.zip`** | `HyperChat.exe`, `README.md`, `LICENSE` (0 skills, 0 pre-bundled binaries/data) | Smallest possible factory-fresh download (~1.8 MB `.exe`) |
+| **`basic.zip`** | Everything in `factory.zip` + starter `skills/`, `vision/` (`sd-cli.exe` + DLLs), `voice/` (`whisper-cli.exe` + DLLs), clean empty `data/` folder tree | Out-of-the-box Vision, Voice, and starter skills without downloading runtimes |
+| **`full.zip`** | Everything in `basic.zip` + `hyper-engine.exe` | Maximum speed on Vulkan GPUs (includes optional Experimental Hyper-Engine) |
+| **`source.zip`** | Everything in `full.zip` + full `src/` and `build.bat` | Full bundle plus complete C++20 source to inspect or rebuild locally |
+
+Every archive ships clean with zero pre-baked `settings.json`, zero chat history, zero browser profiles, and zero personal paths.
 
 ### Quick Start
-1. Download [HyperChat-v1.0.0-win64.zip](https://github.com/ss0m-lgtm/HyperChat/releases/latest) from **Releases** and extract anywhere.
-2. Place `llama-server.exe` (from [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases)) inside `llama\llama-server.exe` next to `HyperChat.exe` (or connect to an existing local server in **Settings -> Developer**).
+1. Download your preferred archive (`factory.zip`, `basic.zip`, `full.zip`, or `source.zip`) from [Releases](https://github.com/ss0m-lgtm/HyperChat/releases/latest) and extract anywhere.
+2. Place `llama-server.exe` (from [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases)) inside `llama\llama-server.exe` next to `HyperChat.exe` (or enable Experimental `hyper-engine.exe` in `full.zip`/`source.zip`).
 3. Launch `HyperChat.exe`, click **No model -> + Install / Download Models (HF)** to grab any GGUF model, and start chatting.
 
 ---

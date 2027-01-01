@@ -460,18 +460,36 @@ public:
         return probe_hyper_engine(paths, s, model_path, ctx_size, probe_note);
     }
 
+    static int compute_effective_ctx(
+        const AppPaths& paths, const Settings& s, const HardwareProfile& hw,
+        const std::string& model_file, int requested_ctx = -1) {
+        int effective_ctx = (requested_ctx > 0) ? requested_ctx : s.ctx_size;
+        if (effective_ctx < 512) effective_ctx = 512;
+        std::error_code ec;
+        double mb = 2600.0;
+        if (!model_file.empty()) {
+            fs::path model_path = paths.models_dir / model_file;
+            if (fs::exists(model_path, ec)) mb = (double)fs::file_size(model_path, ec) / (1024.0 * 1024.0);
+        }
+        if (s.auto_optimize_hw && !s.fit_vram && s.offload_device != "cpu" && hw.vram_mb >= 2000) {
+            int rec = hw.recommended_ctx_for_model(mb);
+            if (effective_ctx > rec && mb > hw.vram_mb * 0.55) effective_ctx = rec;
+        }
+        return effective_ctx;
+    }
+
+    int current_active_ctx(const AppPaths& paths, const Settings& s, const HardwareProfile& hw) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (active_ctx_ > 0 && current_model_ == s.target_model) return active_ctx_;
+        return compute_effective_ctx(paths, s, hw, s.target_model, s.ctx_size);
+    }
+
     static std::wstring build_hyper_launch_args_w(
         const AppPaths& paths, const Settings& s, const HardwareProfile& hw,
         const std::string& model_file, int port, int ctx_size) {
         fs::path he_exe = resolve_hyper_engine_exe(paths, s);
         fs::path model_path = paths.models_dir / model_file;
-        std::error_code ec;
-        double mb = fs::exists(model_path, ec) ? (double)fs::file_size(model_path, ec) / (1024.0 * 1024.0) : 2600.0;
-        int effective_ctx = ctx_size;
-        if (s.auto_optimize_hw && hw.vram_mb >= 2000) {
-            int rec = hw.recommended_ctx_for_model(mb);
-            if (effective_ctx > rec && mb > hw.vram_mb * 0.55) effective_ctx = rec;
-        }
+        int effective_ctx = compute_effective_ctx(paths, s, hw, model_file, ctx_size);
         std::wostringstream cmd;
         cmd << L"\"" << he_exe.wstring() << L"\""
             << L" -m \"" << model_path.wstring() << L"\""
@@ -495,14 +513,7 @@ public:
         int parallel_slots = 1) {
 
         fs::path model_path = paths.models_dir / model_file;
-        std::error_code ec;
-        double mb = fs::exists(model_path, ec) ? (double)fs::file_size(model_path, ec) / (1024.0 * 1024.0) : 2600.0;
-
-        int effective_ctx = ctx_size;
-        if (s.auto_optimize_hw && !s.fit_vram && s.offload_device != "cpu" && hw.vram_mb >= 2000) {
-            int rec = hw.recommended_ctx_for_model(mb);
-            if (effective_ctx > rec && mb > hw.vram_mb * 0.55) effective_ctx = rec;
-        }
+        int effective_ctx = compute_effective_ctx(paths, s, hw, model_file, ctx_size);
 
         int cram_mb = (s.low_ram_no_cram || s.is_hyper_mode()) ? 0 : std::max(0, s.cache_ram_mb);
         int threads = (s.cpu_threads > 0) ? s.cpu_threads
@@ -692,6 +703,7 @@ private:
                     main_proc_ = pi.hProcess;
                     current_model_ = model_file;
                     main_slots_ = parallel_slots;
+                    active_ctx_ = compute_effective_ctx(paths, s, hw, model_file, ctx_size);
                 } else {
                     worker_proc_ = pi.hProcess;
                     worker_model_ = model_file;
@@ -760,6 +772,7 @@ private:
     std::string worker_model_;
     int main_slots_ = 1;
     int worker_slots_ = 0;
+    int active_ctx_ = 0;
     std::atomic<uint64_t> last_worker_activity_ms_{0};
 
     mutable std::mutex log_mu_;

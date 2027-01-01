@@ -729,7 +729,7 @@
             Other local AI apps ship a 500 MB Chromium browser that burns 450-900 MB of RAM and GPU memory before your model generates a single token. Hyper Chat is written from scratch in zero-dependency C++20 Win32 so every megabyte of RAM and VRAM stays available for your GGUF weights and context window.
           </p>
           <div class="hero-actions">
-            <a class="btn btn-primary" href="https://github.com/ss0m-lgtm/HyperChat/releases/latest">Download Fresh v1.0.0 (.zip)</a>
+            <a class="btn btn-primary" href="https://github.com/ss0m-lgtm/HyperChat/releases/latest">Download v1.0.1 (4 Editions)</a>
             <a class="btn btn-secondary" href="#matrix">See Full Comparison</a>
             <a class="btn btn-secondary" href="https://github.com/ss0m-lgtm/HyperChat" target="_blank" rel="noopener">View Source on GitHub</a>
           </div>
@@ -925,18 +925,19 @@
 
     <section class="bottom-grid">
       <div class="panel box-pad">
-        <div class="panel-title">What Ships in a Fresh Release Package</div>
+        <div class="panel-title">Four Clean Release Editions (v1.0.1)</div>
         <div class="file-tree">
-<span class="hi">HyperChat-v1.0.0-win64.zip</span>
-├── <span class="ok">HyperChat.exe</span>   <span class="cm"># ~1.8 MB native C++20 Win32 binary (/MT static CRT)</span>
-├── README.md       <span class="cm"># Full documentation &amp; shortcuts</span>
-└── LICENSE         <span class="cm"># MIT License</span>
+<span class="hi">Hyper Chat v1.0.1 Releases</span>
+├── <span class="ok">factory.zip</span>   <span class="cm"># HyperChat.exe + README + LICENSE (0 skills, 0 bins)</span>
+├── <span class="ok">basic.zip</span>     <span class="cm"># + starter skills/, vision/, voice/, clean data/</span>
+├── <span class="ok">full.zip</span>      <span class="cm"># + hyper-engine.exe (experimental fast Vulkan backend)</span>
+└── <span class="ok">source.zip</span>    <span class="cm"># + full src/ and build.bat (rebuild locally)</span>
         </div>
         <ul class="clean-list">
-          <li><span>Pre-installed skills</span><strong>0 (empty skills/ dir)</strong></li>
-          <li><span>Pre-baked settings or chats</span><strong>0 (factory defaults)</strong></li>
+          <li><span>Pre-baked settings or chats</span><strong>0 (clean defaults in all 4)</strong></li>
           <li><span>Telemetry / update daemons</span><strong>0 (100% local)</strong></li>
-          <li><span>External DLL dependencies</span><strong>0 (Windows SDK only)</strong></li>
+          <li><span>External DLL dependencies</span><strong>0 for HyperChat.exe (/MT)</strong></li>
+          <li><span>Personal paths / profiles</span><strong>0 (audited every release)</strong></li>
           <li><span>Default backend</span><strong>llama-server.exe (Vulkan/CPU)</strong></li>
         </ul>
       </div>

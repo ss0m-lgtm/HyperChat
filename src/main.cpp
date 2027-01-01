@@ -822,13 +822,15 @@ public:
         const auto& c = active_conv();
         std::string sys = c.system_message.empty() ? settings.system_message : c.system_message;
         int total = estimate_tokens(sys);
+        int last_server_prompt = 0;
         for (const auto& m : c.messages) {
             if (m.stats.tokens > 0 && m.role == "assistant") total += m.stats.tokens;
             else total += estimate_tokens(m.content);
             for (const auto& a : m.attachments) total += estimate_tokens(a.content);
+            if (m.role == "user" && m.stats.tokens > 0) last_server_prompt = m.stats.tokens;
         }
         for (const auto& a : pending_attachments) total += estimate_tokens(a.content);
-        return total;
+        return std::max(total, last_server_prompt);
     }
 
     void boot_engine_async(bool force_restart) {
@@ -1134,9 +1136,12 @@ public:
             final_stats.model = mi_local.family + (mi_local.size_badge.empty() ? "" : (" " + mi_local.size_badge));
             ULONGLONG t_start = GetTickCount64();
             bool force_no_think_next = false;
+            std::string last_finish_reason;
+            int eff_ctx = engine.current_active_ctx(p_copy, s_copy, hw_copy);
 
             for (int turn = 0; turn < max_turns && !cancel_stream.load(); ++turn) {
-                if (s_copy.code_pager_enabled && s_copy.code_pager_auto_mask && tool_mask_entries.size() >= 2) {
+                if (tool_mask_entries.size() >= 2 &&
+                    ((s_copy.code_pager_enabled && s_copy.code_pager_auto_mask) || eff_ctx <= 4096)) {
                     for (size_t mi = 0; mi + 1 < tool_mask_entries.size(); ++mi) {
                         size_t idx_m = tool_mask_entries[mi].first;
                         if (idx_m < api_msgs.aval.size()) {
@@ -1144,6 +1149,8 @@ public:
                         }
                     }
                 }
+                fit_messages_to_ctx(api_msgs, eff_ctx, (eff_ctx <= 4096) ? 768 : 1024);
+                last_finish_reason.clear();
                 Json payload = Json::object();
                 payload["messages"] = api_msgs;
                 payload["stream"] = true;
@@ -1191,6 +1198,9 @@ public:
                         if (!sc.content_delta.empty()) {
                             turn_content += sc.content_delta;
                             ++chunks;
+                        }
+                        if (!sc.finish_reason.empty()) {
+                            last_finish_reason = sc.finish_reason;
                         }
                         if (sc.timings.is_object()) {
                             final_stats.tokens = sc.timings.at("predicted_n").as_int(final_stats.tokens);
@@ -1409,6 +1419,8 @@ public:
                     api_msgs.push_back(std::move(fin_u));
                 }
 
+                fit_messages_to_ctx(api_msgs, eff_ctx, (eff_ctx <= 4096) ? 768 : 1024);
+                last_finish_reason.clear();
                 Json payload = Json::object();
                 payload["messages"] = api_msgs;
                 payload["stream"] = true;
@@ -1428,6 +1440,7 @@ public:
                     [&](const StreamChunk& sc) {
                         if (!sc.error.empty() && synth_raw.empty()) synth_raw += "**Error:** " + sc.error;
                         if (!sc.content_delta.empty()) synth_raw += sc.content_delta;
+                        if (!sc.finish_reason.empty()) last_finish_reason = sc.finish_reason;
                         if (sc.timings.is_object()) {
                             final_stats.tokens = sc.timings.at("predicted_n").as_int(final_stats.tokens);
                             final_stats.tps = sc.timings.at("predicted_per_second").as_double(final_stats.tps);
@@ -1457,6 +1470,11 @@ public:
 
             // Last-resort guarantee: never save an empty blank reply that confuses future turns!
             std::string final_visible = strip_xml_tool_calls(acc_content);
+            if (last_finish_reason == "length" && !cancel_stream.load() &&
+                final_visible.find("Reached active context limit") == std::string::npos) {
+                acc_content += "\n\n*(Reached active context limit - click Continue or Compact conversation.)*";
+                final_visible = strip_xml_tool_calls(acc_content);
+            }
             if (final_visible.empty() && !cancel_stream.load()) {
                 if (!acc_tools.empty()) {
                     std::ostringstream fb;
@@ -2542,7 +2560,8 @@ public:
         // Context Ring button (Exact match to Screenshots 2 & 4!)
         btn_ctx_rect = RectF(rx - 26.0f, btnRowY + 3.0f, 26.0f, 26.0f);
         int used_tok = calc_context_tokens();
-        float frac = (float)used_tok / (float)std::max(1, settings.ctx_size);
+        int active_ctx = engine.current_active_ctx(paths, settings, hw);
+        float frac = (float)used_tok / (float)std::max(1, active_ctx);
         draw_context_ring(g, btn_ctx_rect.X + 13.0f, btn_ctx_rect.Y + 13.0f, 8.5f, frac, t);
         hits.push_back({btn_ctx_rect, "btn_ctx", 0, ""});
 
@@ -2612,13 +2631,16 @@ public:
             stroke_surface_rect(g, px, py, pw, ph, 12, t.border_strong, t);
 
             double usedK = used_tok / 1000.0;
-            double maxK = settings.ctx_size / 1000.0;
+            double maxK = active_ctx / 1000.0;
             double remK = std::max(0.0, maxK - usedK);
-            double pct = std::min(100.0, (double)used_tok * 100.0 / (double)std::max(1, settings.ctx_size));
+            double pct = std::min(100.0, (double)used_tok * 100.0 / (double)std::max(1, active_ctx));
             Color pctCol = pct >= 78.0 ? t.accent_amber : t.text_primary;
 
-            char hdr[64], p1[32], p2[32], r1[64], r2[64];
-            std::snprintf(hdr, sizeof(hdr), "Context  ·  %.2fK / %.2fK", usedK, maxK);
+            char hdr[80], p1[32], p2[32], r1[64], r2[64];
+            if (active_ctx < settings.ctx_size)
+                std::snprintf(hdr, sizeof(hdr), "Context  ·  %.2fK / %.2fK (auto)", usedK, maxK);
+            else
+                std::snprintf(hdr, sizeof(hdr), "Context  ·  %.2fK / %.2fK", usedK, maxK);
             std::snprintf(p1, sizeof(p1), "%.0f%% used", pct);
             std::snprintf(p2, sizeof(p2), "%.2fK remaining", remK);
             std::snprintf(r1, sizeof(r1), "%.2fK   %.1f%%", usedK, pct);

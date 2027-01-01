@@ -168,6 +168,7 @@ inline HttpResponse http_request(
 struct StreamChunk {
     std::string reasoning_delta;
     std::string content_delta;
+    std::string finish_reason;
     Json tool_calls_delta;
     Json timings;
     Json usage;
@@ -247,6 +248,7 @@ inline bool http_stream_sse(
                     if (j.contains("usage")) sc.usage = j.at("usage");
                     const auto& choices = j.at("choices");
                     if (choices.is_array() && !choices.aval.empty()) {
+                        sc.finish_reason = choices.aval[0].at("finish_reason").as_str();
                         const auto& delta = choices.aval[0].at("delta");
                         if (delta.is_object()) {
                             sc.reasoning_delta = delta.at("reasoning_content").as_str();

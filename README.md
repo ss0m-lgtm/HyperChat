@@ -8,6 +8,10 @@ Every popular local AI desktop app wraps a full web browser around a chat box an
 
 [Live GitHub Pages Showcase](https://ss0m-lgtm.github.io/HyperChat/) | [Download v1.0.1](https://github.com/ss0m-lgtm/HyperChat/releases/latest) | [Build from Source](#build-from-source)
 
+![Hyper Chat Task Manager Proof - 2.3 MB UI RAM, 0% GPU, 28.26 tok/s on Qwen3.5 9B](docs/screenshot-proof.png)
+
+*Live Windows Task Manager proof: `HyperChat.exe` uses **2.3 MB RAM** and **0% GPU** (`128.7 MB` combined with `hyper-engine.exe` serving `Qwen3.5 9B Q4_K_M` at **28.26 tok/s** with tool use and file attachments - less than half of Discord's RAM right above it).*
+
 ---
 
 ## Why Hyper Chat Beats Every Other Local AI App

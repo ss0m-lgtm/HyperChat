@@ -1,0 +1,52 @@
+name: Build and Release Hyper Chat (Windows x64)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-win64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Compile HyperChat.exe (C++20 /O2 /GL /LTCG /MT)
+        shell: cmd
+        run: |
+          cl.exe /nologo /utf-8 /O2 /GL /std:c++20 /EHsc /MT /W3 /DUNICODE /D_UNICODE ^
+            src\main.cpp ^
+            /Fe:HyperChat.exe ^
+            /link /LTCG /SUBSYSTEM:WINDOWS ^
+            user32.lib gdi32.lib gdiplus.lib dwmapi.lib winhttp.lib shell32.lib comdlg32.lib dxgi.lib ole32.lib advapi32.lib psapi.lib windowscodecs.lib winmm.lib uuid.lib
+          dir HyperChat.exe
+
+      - name: Package factory-fresh release zip
+        shell: pwsh
+        run: |
+          $stage = "release_stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item HyperChat.exe, README.md, LICENSE $stage
+          Compress-Archive -Path "$stage\*" -DestinationPath "HyperChat-win64.zip" -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HyperChat-win64
+          path: HyperChat-win64.zip
+
+      - name: Attach to GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: HyperChat-win64.zip
+          generate_release_notes: true

@@ -653,6 +653,45 @@
     .b-n { background: var(--bad-soft); color: var(--bad); }
     .b-p { background: var(--warn-soft); color: var(--warn); }
 
+    /* HYPERENGINE SPOTLIGHT */
+    .he-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+      gap: 1.25rem;
+      padding: 1.35rem;
+      align-items: center;
+    }
+    .he-metrics {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.75rem;
+    }
+    .he-stat {
+      padding: 0.9rem;
+      border-radius: var(--radius-sm);
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+    }
+    .he-stat small {
+      display: block;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--ink-3);
+    }
+    .he-stat strong {
+      display: block;
+      margin-top: 0.25rem;
+      font-family: var(--mono);
+      font-size: 1.25rem;
+      color: var(--ok);
+    }
+    .he-stat span {
+      display: block;
+      margin-top: 0.15rem;
+      font-size: 0.78rem;
+      color: var(--ink-2);
+    }
+
     /* 4 RELEASE EDITIONS + BUILD */
     .ed-grid {
       display: grid;
@@ -742,7 +781,7 @@
     footer a:hover { color: var(--ink); }
 
     @media (max-width: 940px) {
-      .hero, .sub-wrap { grid-template-columns: 1fr; }
+      .hero, .sub-wrap, .he-grid { grid-template-columns: 1fr; }
       .sub-nav { border-right: 0; border-bottom: 1px solid var(--line); flex-direction: row; overflow-x: auto; }
       .sub-btn { border-bottom: 0; border-right: 1px solid var(--line); white-space: nowrap; }
       .sub-btn.active { border-left: 0; border-bottom: 3px solid var(--accent); padding-left: 0.95rem; }
@@ -771,6 +810,7 @@
       <nav class="nav-links" aria-label="Primary">
         <a href="#proof">Proof</a>
         <a href="#subsystems">Subsystems</a>
+        <a href="#hyperengine">HyperEngine</a>
         <a href="#matrix">Compare</a>
         <a href="#releases">Downloads</a>
       </nav>
@@ -993,6 +1033,52 @@
             </tr>
           </tbody>
         </table>
+      </div>
+    </section>
+
+    <!-- HYPERENGINE COMPANION -->
+    <section class="sec reveal" id="hyperengine">
+      <div class="sec-top">
+        <h2>Optional Companion: HyperEngine</h2>
+        <span class="sec-sub">1.03 MB BARE-METAL VULKAN GGUF ENGINE - INCLUDED IN FULL.ZIP</span>
+      </div>
+      <div class="card he-grid">
+        <div>
+          <div class="kicker" style="margin-bottom:0.75rem;">CUSTOM VULKAN WAVE64 ENGINE - NOT A LLAMA.CPP WRAPPER</div>
+          <p class="sub-desc">
+            <strong>HyperEngine</strong> (<code>hyper-engine.exe</code>) is our standalone 1.03 MB C++20 local inference engine built specifically for older, non-Tensor-Core GPUs like AMD Polaris (RX 580 / 570 / 480) and NVIDIA Pascal next. It packs its own GGUF Direct I/O loader, BPE tokenizer, 37 hand-tuned GLSL/SPIR-V compute shaders, KV cache, and OpenAI-compatible HTTP/SSE server with zero external DLLs.
+          </p>
+          <p class="sub-desc" style="margin-top:0.65rem;">
+            Enable it in <code>Settings -&gt; Performance -&gt; Experimental: Hyper-Engine</code> with <strong>Auto fallback</strong>: Hyper Chat runs a ~5 ms <code>--probe</code> check and accelerates supported models automatically while falling back cleanly to <code>llama-server.exe</code> for everything else.
+          </p>
+          <div class="cta-row" style="margin-top:1.1rem;">
+            <a class="btn btn-primary" href="https://github.com/ss0m-lgtm/HyperEngine" target="_blank" rel="noopener">HyperEngine GitHub</a>
+            <a class="btn" href="https://ss0m-lgtm.github.io/HyperEngine/" target="_blank" rel="noopener">Benchmarks &amp; Spec Page</a>
+            <a class="btn" href="#releases">Get full.zip</a>
+          </div>
+        </div>
+        <div class="he-metrics">
+          <div class="he-stat">
+            <small>QWEN3.5 9B (Q4_K_M)</small>
+            <strong>~28 tok/s</strong>
+            <span>vs ~17 tok/s llama.cpp (+65% on RX 580 2048SP)</span>
+          </div>
+          <div class="he-stat">
+            <small>QWEN3.5 2B (Q4_K_M)</small>
+            <strong>up to 100 tok/s</strong>
+            <span>vs ~45-55 tok/s llama.cpp (fresh chat)</span>
+          </div>
+          <div class="he-stat">
+            <small>ENGINE BINARY</small>
+            <strong>1.03 MB</strong>
+            <span>37 embedded SPIR-V shaders, 0 DLLs</span>
+          </div>
+          <div class="he-stat">
+            <small>SYSTEM RAM</small>
+            <strong>~126 MB</strong>
+            <span>Direct I/O GGUF loader, 5 ms --probe</span>
+          </div>
+        </div>
       </div>
     </section>
 

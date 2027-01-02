@@ -471,7 +471,7 @@ public:
             fs::path model_path = paths.models_dir / model_file;
             if (fs::exists(model_path, ec)) mb = (double)fs::file_size(model_path, ec) / (1024.0 * 1024.0);
         }
-        if (s.auto_optimize_hw && !s.fit_vram && s.offload_device != "cpu" && hw.vram_mb >= 2000) {
+        if (s.auto_ctx_window && !s.fit_vram && s.offload_device != "cpu" && hw.vram_mb >= 2000) {
             int rec = hw.recommended_ctx_for_model(mb);
             if (effective_ctx > rec && mb > hw.vram_mb * 0.55) effective_ctx = rec;
         }

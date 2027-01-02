@@ -407,6 +407,29 @@ inline std::vector<std::wstring> build_sd_cli_args(
     if (s.vision_threads > 0) {
         args.push_back(L"-t"); args.push_back(std::to_wstring(s.vision_threads));
     }
+    if (s.vision_advanced_mode) {
+        if (use_diffusion_flag && s.vision_guidance > 0.0) {
+            wchar_t gb[32];
+            std::swprintf(gb, 32, L"%.2f", s.vision_guidance);
+            args.push_back(L"--guidance"); args.push_back(gb);
+        }
+        if (!s.vision_rng.empty() && s.vision_rng != "cuda") {
+            args.push_back(L"--rng"); args.push_back(utf8_to_wide(s.vision_rng));
+        }
+        if (!s.vision_extra_args.empty()) {
+            std::string cur;
+            bool in_q = false;
+            for (char c : s.vision_extra_args) {
+                if (c == '"') { in_q = !in_q; continue; }
+                if (!in_q && (c == ' ' || c == '\t')) {
+                    if (!cur.empty()) { args.push_back(utf8_to_wide(cur)); cur.clear(); }
+                } else {
+                    cur.push_back(c);
+                }
+            }
+            if (!cur.empty()) args.push_back(utf8_to_wide(cur));
+        }
+    }
     args.push_back(L"-o"); args.push_back(utf8_to_wide(output_path));
     return args;
 }

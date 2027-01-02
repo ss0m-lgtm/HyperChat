@@ -1663,6 +1663,8 @@ inline std::vector<std::string> execute_swarm_batch(
 
                     bool has_tools = (s.computer_use_enabled || s.web_access_enabled || s.skills_enabled);
                     int max_wturns = has_tools ? (s.code_pager_enabled ? 10 : 5) : 1;
+                    auto worker_t0 = std::chrono::steady_clock::now();
+                    std::string worker_reasoning;
                     std::string final_reply;
                     std::string last_err;
                     std::string prev_call_sig;
@@ -1673,10 +1675,13 @@ inline std::vector<std::string> execute_swarm_batch(
                     std::vector<std::string> files_changed;
                     std::vector<std::pair<size_t, std::string>> w_mask_entries;
 
-                    auto stream_worker_turn = [&](const Json& cur_msgs, std::string& turn_raw_out) -> bool {
+                    auto stream_worker_turn = [&](const Json& cur_msgs, std::string& turn_raw_out, std::string& turn_reason_out) -> bool {
                         turn_raw_out.clear();
+                        turn_reason_out.clear();
                         int prompt_est = estimate_tokens(cur_msgs.dump());
                         int dyn_max_tok = std::max(512, per_slot_ctx - prompt_est - 128);
+                        bool allow_think = (s.reasoning_effort != "off");
+                        int think_budget = allow_think ? std::min(512, std::max(128, per_slot_ctx / 6)) : 0;
 
                         Json req = Json::object();
                         req["messages"] = cur_msgs;
@@ -1686,9 +1691,9 @@ inline std::vector<std::string> execute_swarm_batch(
                         req["cache_prompt"] = true;
                         Json so = Json::object(); so["include_usage"] = true;
                         req["stream_options"] = std::move(so);
-                        Json ckw = Json::object(); ckw["enable_thinking"] = false;
+                        Json ckw = Json::object(); ckw["enable_thinking"] = allow_think;
                         req["chat_template_kwargs"] = std::move(ckw);
-                        req["reasoning_budget_tokens"] = 0;
+                        req["reasoning_budget_tokens"] = think_budget;
 
                         ULONGLONG last_ui = 0;
                         bool ok = http_stream_sse(
@@ -1697,6 +1702,7 @@ inline std::vector<std::string> execute_swarm_batch(
                             cancel_flag,
                             [&](const StreamChunk& sc) {
                                 if (!sc.error.empty()) last_err = sc.error;
+                                if (!sc.reasoning_delta.empty()) turn_reason_out += sc.reasoning_delta;
                                 if (!sc.content_delta.empty()) turn_raw_out += sc.content_delta;
                                 if (sc.timings.is_object()) {
                                     last_tps = sc.timings.at("predicted_per_second").as_double(last_tps);
@@ -1712,10 +1718,23 @@ inline std::vector<std::string> execute_swarm_batch(
                                         if (!preview.empty()) preview += "\n\n";
                                         preview += vis_live;
                                     }
+                                    std::string live_reason = worker_reasoning;
+                                    std::string cur_r = turn_reason_out;
+                                    if (!ith.empty()) {
+                                        if (!cur_r.empty()) cur_r += "\n";
+                                        cur_r += ith;
+                                    }
+                                    if (!cur_r.empty()) {
+                                        if (!live_reason.empty()) live_reason += "\n\n";
+                                        live_reason += cur_r;
+                                    }
+                                    double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - worker_t0).count();
                                     {
                                         std::lock_guard<std::mutex> lk(ui_sync_mu);
                                         auto& wr = swarm_out[base_idx + gi];
                                         wr.tps = last_tps;
+                                        wr.elapsed = el;
+                                        if (!live_reason.empty()) wr.reasoning = live_reason;
                                         if (!preview.empty()) wr.output = preview;
                                     }
                                     if (notify_ui) notify_ui();
@@ -1734,14 +1753,22 @@ inline std::vector<std::string> execute_swarm_batch(
                             }
                         }
 
-                        std::string raw_reply;
-                        if (!stream_worker_turn(msgs, raw_reply)) {
+                        std::string raw_reply, turn_reason;
+                        if (!stream_worker_turn(msgs, raw_reply, turn_reason)) {
                             if (last_err.empty()) last_err = "SSE stream failed";
                             break;
                         }
 
                         std::string ith, clean_reply;
                         extract_inline_think(raw_reply, ith, clean_reply);
+                        if (!ith.empty()) {
+                            if (!turn_reason.empty()) turn_reason += "\n";
+                            turn_reason += ith;
+                        }
+                        if (!turn_reason.empty()) {
+                            if (!worker_reasoning.empty()) worker_reasoning += "\n\n";
+                            worker_reasoning += turn_reason;
+                        }
                         auto calls = extract_xml_tool_calls(clean_reply);
                         std::string vis = strip_xml_tool_calls(clean_reply);
                         if (!vis.empty()) {
@@ -1807,9 +1834,13 @@ inline std::vector<std::string> execute_swarm_batch(
                             Json sum_u = Json::object(); sum_u["role"] = "user";
                             sum_u["content"] = "Stop calling tools and give a concise final summary of your findings and progress.";
                             msgs.push_back(std::move(sum_u));
-                            std::string sum_raw, sum_th, sum_vis;
-                            stream_worker_turn(msgs, sum_raw);
+                            std::string sum_raw, sum_r, sum_th, sum_vis;
+                            stream_worker_turn(msgs, sum_raw, sum_r);
                             extract_inline_think(sum_raw, sum_th, sum_vis);
+                            if (!sum_r.empty() || !sum_th.empty()) {
+                                if (!worker_reasoning.empty()) worker_reasoning += "\n\n";
+                                worker_reasoning += sum_r + (sum_r.empty() || sum_th.empty() ? "" : "\n") + sum_th;
+                            }
                             final_reply = strip_xml_tool_calls(sum_vis);
                         }
                         final_reply += (final_reply.empty() ? "" : "\n") + std::string("[Stopped duplicate tool-call loop]");
@@ -1854,13 +1885,16 @@ inline std::vector<std::string> execute_swarm_batch(
                     bbe.summary = final_reply.empty() ? display_out : final_reply;
                     blackboard.record(std::move(bbe));
 
+                    double final_elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - worker_t0).count();
                     {
                         std::lock_guard<std::mutex> lk(ui_sync_mu);
                         auto& wr = swarm_out[base_idx + gi];
                         wr.status = status_final;
+                        wr.reasoning = worker_reasoning;
                         wr.output = display_out;
                         wr.tool_calls = wtools;
                         wr.tps = last_tps;
+                        wr.elapsed = final_elapsed;
                     }
                     if (notify_ui) notify_ui();
                 });

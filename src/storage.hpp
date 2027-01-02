@@ -38,9 +38,11 @@ struct SwarmWorkerResult {
     std::string model;
     std::string skill;
     std::string task;
+    std::string reasoning;
     std::string output;
     std::string status = "done"; // queued | running | done | error
     double tps = 0.0;
+    double elapsed = 0.0;
     int wave = 1;
     std::vector<ToolCallEvent> tool_calls;
 };
@@ -166,6 +168,7 @@ struct Settings {
     bool show_model_capabilities = true;
     std::string target_model;
     int ctx_size = 8192;
+    bool auto_ctx_window = true;
     bool auto_optimize_hw = true;
     bool vk_allow_graphics_queue = true;
     bool vk_avoid_8bit_vectors = true;
@@ -280,6 +283,10 @@ struct Settings {
     bool vision_auto_pause_llm = true;
     std::string vision_weight_type = "auto"; // auto | f16 | q8_0 | q4_0 | q4_k
     int vision_threads = 0;
+    bool vision_advanced_mode = false;
+    double vision_guidance = 3.5;
+    std::string vision_rng = "cuda"; // cuda | std_default
+    std::string vision_extra_args;
 };
 
 inline int64_t now_unix() {
@@ -655,6 +662,7 @@ inline Settings load_settings(const AppPaths& paths, const HardwareProfile& hw) 
         s.show_model_capabilities = j.at("show_model_capabilities").as_bool(s.show_model_capabilities);
         s.target_model = j.at("target_model").as_str(s.target_model);
         s.ctx_size = j.at("ctx_size").as_int(s.ctx_size);
+        s.auto_ctx_window = j.at("auto_ctx_window").as_bool(s.auto_ctx_window);
         s.auto_optimize_hw = j.at("auto_optimize_hw").as_bool(s.auto_optimize_hw);
         s.vk_allow_graphics_queue = j.at("vk_allow_graphics_queue").as_bool(s.vk_allow_graphics_queue);
         s.vk_avoid_8bit_vectors = j.at("vk_avoid_8bit_vectors").as_bool(s.vk_avoid_8bit_vectors);
@@ -779,6 +787,10 @@ inline Settings load_settings(const AppPaths& paths, const HardwareProfile& hw) 
         s.vision_auto_pause_llm = j.at("vision_auto_pause_llm").as_bool(s.vision_auto_pause_llm);
         s.vision_weight_type = j.at("vision_weight_type").as_str(s.vision_weight_type);
         s.vision_threads = std::clamp(j.at("vision_threads").as_int(s.vision_threads), 0, 128);
+        s.vision_advanced_mode = j.at("vision_advanced_mode").as_bool(s.vision_advanced_mode);
+        s.vision_guidance = std::clamp(j.at("vision_guidance").as_double(s.vision_guidance), 0.0, 30.0);
+        s.vision_rng = j.at("vision_rng").as_str(s.vision_rng);
+        s.vision_extra_args = j.at("vision_extra_args").as_str(s.vision_extra_args);
     }
     return s;
 }
@@ -814,6 +826,7 @@ inline void save_settings(const AppPaths& paths, const Settings& s) {
     j["show_model_capabilities"] = s.show_model_capabilities;
     j["target_model"] = s.target_model;
     j["ctx_size"] = s.ctx_size;
+    j["auto_ctx_window"] = s.auto_ctx_window;
     j["auto_optimize_hw"] = s.auto_optimize_hw;
     j["vk_allow_graphics_queue"] = s.vk_allow_graphics_queue;
     j["vk_avoid_8bit_vectors"] = s.vk_avoid_8bit_vectors;
@@ -926,6 +939,10 @@ inline void save_settings(const AppPaths& paths, const Settings& s) {
     j["vision_auto_pause_llm"] = s.vision_auto_pause_llm;
     j["vision_weight_type"] = s.vision_weight_type;
     j["vision_threads"] = s.vision_threads;
+    j["vision_advanced_mode"] = s.vision_advanced_mode;
+    j["vision_guidance"] = s.vision_guidance;
+    j["vision_rng"] = s.vision_rng;
+    j["vision_extra_args"] = s.vision_extra_args;
     write_text_file(paths.settings_file, j.dump(2));
 }
 
@@ -966,8 +983,8 @@ inline Json conversation_to_json(const Conversation& c) {
         for (const auto& w : m.swarm_results) {
             Json wj = Json::object();
             wj["name"] = w.name; wj["role"] = w.role; wj["model"] = w.model; wj["skill"] = w.skill;
-            wj["task"] = w.task; wj["output"] = w.output; wj["status"] = w.status;
-            wj["tps"] = w.tps; wj["wave"] = w.wave;
+            wj["task"] = w.task; wj["reasoning"] = w.reasoning; wj["output"] = w.output; wj["status"] = w.status;
+            wj["tps"] = w.tps; wj["elapsed"] = w.elapsed; wj["wave"] = w.wave;
             Json wtcs = Json::array();
             for (const auto& tc : w.tool_calls) {
                 Json tj = Json::object();
@@ -1031,9 +1048,11 @@ inline bool json_to_conversation(const Json& j, Conversation& c) {
                     SwarmWorkerResult w;
                     w.name = wj.at("name").as_str(); w.role = wj.at("role").as_str();
                     w.model = wj.at("model").as_str(); w.skill = wj.at("skill").as_str();
-                    w.task = wj.at("task").as_str(); w.output = wj.at("output").as_str();
+                    w.task = wj.at("task").as_str(); w.reasoning = wj.at("reasoning").as_str();
+                    w.output = wj.at("output").as_str();
                     w.status = wj.at("status").as_str("done");
                     w.tps = wj.at("tps").as_double(0.0);
+                    w.elapsed = wj.at("elapsed").as_double(0.0);
                     w.wave = wj.at("wave").as_int(1);
                     if (wj.at("tool_calls").is_array()) {
                         for (const auto& tj : wj.at("tool_calls").aval) {

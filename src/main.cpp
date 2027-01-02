@@ -42,7 +42,7 @@ static constexpr UINT WM_HC_VOICE_TRANSCRIBED = WM_APP + 55;
 static constexpr UINT WM_HC_TTS_STATE     = WM_APP + 56;
 
 enum class MainView { Chat, Vision };
-enum class PopoverKind { None, PlusMenu, ContextInfo, ModelPicker, ReasoningEffort, SearchModal, SkillAutocomplete, WorkspacePicker };
+enum class PopoverKind { None, PlusMenu, ContextInfo, ModelPicker, ReasoningEffort, SearchModal, SkillAutocomplete, WorkspacePicker, ComputerUseMode };
 
 struct HitBox {
     RectF rc;
@@ -489,6 +489,9 @@ public:
     std::mutex state_mu;
     std::atomic<bool> streaming{false};
     std::atomic<bool> cancel_stream{false};
+    std::atomic<bool> engine_loading{false};
+    std::atomic<bool> engine_error{false};
+    float loading_angle = 0.0f;
     std::string engine_status = "Initializing engine...";
     std::string toast_text;
     ULONGLONG toast_until = 0;
@@ -507,9 +510,57 @@ public:
     RectF btn_mic_rect;
     RectF btn_ws_rect;
     RectF btn_ctx_rect;
+    RectF btn_cu_rect;
     RectF btn_model_rect;
     RectF btn_reason_rect;
     RectF btn_send_rect;
+    float right_controls_left_x = 0.0f;
+
+    // Sub-Agent (Swarm) Chat Inspector state
+    std::string inspect_swarm_msg_id;
+    int inspect_swarm_idx = -1;
+    float swarm_scroll_y = 0.0f;
+    float swarm_max_scroll_y = 0.0f;
+    bool swarm_reason_expanded = true;
+
+    bool is_inspecting_swarm() const {
+        return active_view == MainView::Chat && !inspect_swarm_msg_id.empty() && inspect_swarm_idx >= 0;
+    }
+    void close_swarm_inspector() {
+        inspect_swarm_msg_id.clear();
+        inspect_swarm_idx = -1;
+        swarm_scroll_y = 0.0f;
+        swarm_max_scroll_y = 0.0f;
+    }
+
+    static const char* pick_welcome_greeting(const std::string& conv_id) {
+        static const char* const kGreetings[] = {
+            "Hello there",
+            "What are we building?",
+            "Ready when you are",
+            "Local, fast, offline-ready",
+            "Drop a prompt or a file",
+            "What's on the bench today?",
+            "Zero cloud. All yours.",
+            "Got something to ship?",
+            "Let's break something and fix it",
+            "New slate. What's next?",
+            "Ask away",
+            "Warming up the VRAM",
+            "What's the problem to solve?",
+            "Pick a task, let's roll"
+        };
+        constexpr size_t N = sizeof(kGreetings) / sizeof(kGreetings[0]);
+        uint64_t h = fnv1a_str(14695981039346656037ULL, conv_id);
+        return kGreetings[h % N];
+    }
+
+    static std::string short_cu_label(const std::string& mode) {
+        if (mode == "turbo") return "CU: Turbo";
+        if (mode == "request_review") return "CU: Review";
+        if (mode == "closed_turbo") return "CU: Closed";
+        return "CU: Closed Rev";
+    }
 
     bool format_bar_open = false;
     bool format_preview_on = false;
@@ -697,7 +748,7 @@ public:
             float sb_target = sidebar_visible ? 236.0f : 0.0f;
             if (settings.anim_sidebar_pulse && std::abs(sb_target - sidebar_anim_w) > 0.5f) motion = true;
             if (motion) want_ms = 15;
-            else if (settings.anim_sidebar_pulse && streaming.load()) want_ms = 80; // Low-CPU pulse (~12 FPS)
+            else if (settings.anim_sidebar_pulse && (streaming.load() || engine_loading.load())) want_ms = 80; // Low-CPU pulse/spinner (~12 FPS)
         }
         if (want_ms != anim_timer_ms) {
             if (want_ms > 0) {
@@ -763,6 +814,10 @@ public:
             if (streaming.load()) {
                 pulse_phase += dt * 7.0f;
                 if (!full_dirty) pulse_only = true;
+            }
+            if (engine_loading.load()) {
+                loading_angle = std::fmod(loading_angle + dt * 340.0f, 360.0f);
+                full_dirty = true;
             }
         } else {
             if (sidebar_anim_w != sb_target) { sidebar_anim_w = sb_target; full_dirty = true; }
@@ -835,15 +890,23 @@ public:
 
     void boot_engine_async(bool force_restart) {
         if (settings.target_model.empty()) {
-            std::lock_guard<std::mutex> lk(state_mu);
-            engine_status = "No model installed - click No model to download";
+            engine_loading.store(false);
+            engine_error.store(false);
+            {
+                std::lock_guard<std::mutex> lk(state_mu);
+                engine_status = "No model installed - click No model to download";
+            }
+            ensure_anim_timer();
             InvalidateRect(hwnd, nullptr, FALSE);
             return;
         }
+        engine_loading.store(true);
+        engine_error.store(false);
         {
             std::lock_guard<std::mutex> lk(state_mu);
             engine_status = "Loading " + current_model_info().family + " " + current_model_info().size_badge + "...";
         }
+        ensure_anim_timer();
         InvalidateRect(hwnd, nullptr, FALSE);
         Settings s_copy = settings;
         AppPaths p_copy = paths;
@@ -851,6 +914,8 @@ public:
         std::thread([this, s_copy, p_copy, hw_copy, force_restart]() {
             std::string msg;
             bool ok = engine.ensure_main_running(p_copy, s_copy, hw_copy, force_restart, msg);
+            engine_loading.store(false);
+            engine_error.store(!ok);
             {
                 std::lock_guard<std::mutex> lk(state_mu);
                 engine_status = ok ? msg : ("Engine offline: " + msg);
@@ -861,6 +926,7 @@ public:
 
     void start_new_chat() {
         active_view = MainView::Chat;
+        close_swarm_inspector();
         vision_studio.hide_edits();
         if (streaming.load()) cancel_stream.store(true);
         Conversation c;
@@ -885,6 +951,7 @@ public:
         for (int i = 0; i < (int)conversations.size(); ++i) {
             if (conversations[i].id == id) {
                 active_view = MainView::Chat;
+                close_swarm_inspector();
                 vision_studio.hide_edits();
                 msg_layout_cache.clear();
                 active_conv_idx = i;
@@ -1719,7 +1786,7 @@ public:
 
     void layout_child_controls(int W, int H) {
         if (!edit_composer) return;
-        if (active_view == MainView::Vision) {
+        if (active_view == MainView::Vision || is_inspecting_swarm()) {
             if (IsWindowVisible(edit_composer)) ShowWindow(edit_composer, SW_HIDE);
             if (edit_search_modal) {
                 if (popover == PopoverKind::SearchModal) {
@@ -1739,7 +1806,8 @@ public:
         // Composer EDIT sits cleanly inside the rounded composer pill (after '+', 'Aa', and Mic buttons)
         int cx = (int)composer_rect.X + 112;
         int cy = (int)composer_rect.Y + 12;
-        int cw = std::max(80, (int)(btn_ctx_rect.X - composer_rect.X - 122));
+        float right_bound = (right_controls_left_x > composer_rect.X + 160.0f) ? right_controls_left_x : btn_ctx_rect.X;
+        int cw = std::max(80, (int)(right_bound - composer_rect.X - 122));
         int ch = std::max(24, (int)composer_rect.Height - 24);
         RECT cur{}; GetWindowRect(edit_composer, &cur);
         POINT pt = {cur.left, cur.top}; ScreenToClient(hwnd, &pt);
@@ -1970,6 +2038,227 @@ public:
 
         std::lock_guard<std::mutex> lk(state_mu);
         const auto& conv = active_conv();
+
+        // === 2B. SUB-AGENT (SWARM) CHAT INSPECTOR VIEW ===
+        if (is_inspecting_swarm()) {
+            const SwarmWorkerResult* sw_ptr = nullptr;
+            for (const auto& m : conv.messages) {
+                if (m.id == inspect_swarm_msg_id && inspect_swarm_idx >= 0 && inspect_swarm_idx < (int)m.swarm_results.size()) {
+                    sw_ptr = &m.swarm_results[inspect_swarm_idx];
+                    break;
+                }
+            }
+            if (!sw_ptr) {
+                close_swarm_inspector();
+            } else {
+                const SwarmWorkerResult& sw_cur = *sw_ptr;
+                float hdrH = 48.0f;
+                fill_surface_rect(g, mainX, topY, mainW, hdrH, 0, t.bg_sidebar, t);
+                Pen hdiv(t.border, 1.0f);
+                g.DrawLine(&hdiv, mainX, topY + hdrH, mainX + mainW, topY + hdrH);
+
+                RectF rBack(mainX + 14.0f, topY + 9.0f, 118.0f, 30.0f);
+                fill_stroke_surface_rect(g, rBack.X, rBack.Y, rBack.Width, rBack.Height, 7,
+                    is_hovered("close_swarm_chat", 0) ? t.bg_surface_hover : t.bg_surface, t.border, t);
+                draw_text_utf8(g, "<- Back to Lead", fBold, rBack, t.text_primary,
+                    Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                hits.push_back({rBack, "close_swarm_chat", 0, ""});
+
+                std::string sk_tag = sw_cur.skill.empty() ? "" : ("  [/" + sw_cur.skill + "]");
+                std::string hdr_title = "[Swarm W" + std::to_string(std::max(1, sw_cur.wave)) + "] "
+                    + sw_cur.name + " (" + sw_cur.role + ")  ·  " + sw_cur.model + sk_tag;
+                draw_text_utf8(g, hdr_title, fBold, RectF(rBack.X + rBack.Width + 14.0f, topY + 8.0f, std::max(80.0f, mainW - 320.0f), 32.0f),
+                    t.text_primary, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter, true);
+
+                Color stc = sw_cur.status == "done" ? t.accent_green
+                    : (sw_cur.status == "error" ? t.accent_red
+                    : (sw_cur.status == "running" ? t.accent_amber : t.text_muted));
+                char meta_b[96];
+                if (sw_cur.tps > 0.0 && sw_cur.elapsed > 0.0)
+                    std::snprintf(meta_b, sizeof(meta_b), "%s · %.1fs · %.1f tk/s", sw_cur.status.c_str(), sw_cur.elapsed, sw_cur.tps);
+                else if (sw_cur.elapsed > 0.0)
+                    std::snprintf(meta_b, sizeof(meta_b), "%s · %.1fs", sw_cur.status.c_str(), sw_cur.elapsed);
+                else
+                    std::snprintf(meta_b, sizeof(meta_b), "%s", sw_cur.status.c_str());
+                float mw = std::min(196.0f, measure_text_width(g, meta_b, fSmall) + 20.0f);
+                RectF rSt(mainX + mainW - mw - 14.0f, topY + 11.0f, mw, 26.0f);
+                fill_stroke_surface_rect(g, rSt.X, rSt.Y, rSt.Width, rSt.Height, 7, t.bg_surface, stc, t);
+                draw_text_utf8(g, meta_b, fSmall, rSt, stc, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter, true);
+
+                float colW_sw = std::min(780.0f, mainW - 48.0f);
+                float colX_sw = mainX + (mainW - colW_sw) * 0.5f;
+                float viewTop_sw = topY + hdrH + 10.0f;
+                float viewBot_sw = (float)H - 16.0f;
+                float viewH_sw = std::max(80.0f, viewBot_sw - viewTop_sw);
+
+                // Measure & render scrollable sub-agent chat
+                auto task_layout = layout_markdown_rich(g, sw_cur.task.empty() ? "(No task description)" : sw_cur.task, colW_sw * 0.78f - 28.0f, 9.6f * fs);
+                float task_bw = std::min(colW_sw * 0.78f, std::max(140.0f, task_layout.max_line_width + 32.0f));
+                float task_bh = std::max(38.0f, task_layout.total_height + 20.0f);
+
+                std::string sw_body = sw_cur.output;
+                if (sw_body.empty() && sw_cur.status == "running") sw_body = "_Working..._";
+                else if (sw_body.empty() && sw_cur.status == "queued") sw_body = "_Queued for upcoming wave..._";
+                auto out_parts = split_markdown_blocks(sw_body);
+                std::vector<MdLayout> out_mds(out_parts.size());
+                std::vector<float> out_hs(out_parts.size(), 0.0f);
+                std::string sw_key_prefix = "sw_" + inspect_swarm_msg_id + "_" + std::to_string(inspect_swarm_idx);
+                for (size_t pi = 0; pi < out_parts.size(); ++pi) {
+                    if (out_parts[pi].is_code) {
+                        bool is_exp = expanded_code_blocks.count(code_block_key(sw_key_prefix, (int)pi)) > 0;
+                        out_hs[pi] = is_exp ? (measure_text_height(g, out_parts[pi].text, fCode, colW_sw - 32.0f) + 40.0f) : 34.0f;
+                    } else {
+                        out_mds[pi] = layout_markdown_rich(g, out_parts[pi].text, colW_sw, 9.6f * fs);
+                        out_hs[pi] = out_mds[pi].total_height;
+                    }
+                }
+
+                float totalH_sw = 12.0f + 18.0f + task_bh + 18.0f; // Lead task header + bubble
+                bool has_reason = !sw_cur.reasoning.empty() || sw_cur.status == "running";
+                float reason_h = 0.0f;
+                if (has_reason) {
+                    totalH_sw += 30.0f;
+                    if (swarm_reason_expanded) {
+                        std::string rtxt = sw_cur.reasoning.empty() ? "(Thinking / waiting for reasoning tokens...)" : sw_cur.reasoning;
+                        reason_h = measure_text_height(g, rtxt, fSmall, colW_sw - 36.0f) + 16.0f;
+                        totalH_sw += reason_h + 10.0f;
+                    }
+                }
+                if (!sw_cur.tool_calls.empty()) {
+                    totalH_sw += 22.0f;
+                    for (const auto& wtc : sw_cur.tool_calls) {
+                        float oh = wtc.output.empty() ? 0.0f : std::min(160.0f, measure_text_height(g, wtc.output.substr(0, 900), fCode, colW_sw - 44.0f) + 12.0f);
+                        totalH_sw += 48.0f + oh + 8.0f;
+                    }
+                    totalH_sw += 6.0f;
+                }
+                for (float ph : out_hs) totalH_sw += ph + 8.0f;
+                totalH_sw += 44.0f;
+
+                swarm_max_scroll_y = std::max(0.0f, totalH_sw - viewH_sw);
+                swarm_scroll_y = std::clamp(swarm_scroll_y, 0.0f, swarm_max_scroll_y);
+
+                g.SetClip(RectF(mainX, viewTop_sw, mainW, viewH_sw));
+                float y = viewTop_sw + 10.0f - swarm_scroll_y;
+
+                // 1. Lead Agent -> Sub-Agent Task Bubble
+                draw_text_utf8(g, "Assigned by Lead Agent" + sk_tag, fMicro, RectF(colX_sw, y, colW_sw, 16), t.text_muted, Gdiplus::StringAlignmentFar);
+                y += 18.0f;
+                float bx = colX_sw + colW_sw - task_bw;
+                if (t.rich_surfaces) fill_surface_rect(g, bx, y, task_bw, task_bh, 16, t.bg_user_bubble, t);
+                else stroke_surface_rect(g, bx, y, task_bw, task_bh, 0, t.border, t);
+                draw_markdown_layout(g, task_layout, bx + 14.0f, y + 10.0f, 9.6f * fs, t, t.text_primary);
+                y += task_bh + 18.0f;
+
+                // 2. Sub-Agent Reasoning
+                if (has_reason) {
+                    std::string r_hdr = std::string(sw_cur.status == "running" ? "Sub-Agent Reasoning (live)" : "Sub-Agent Reasoning")
+                        + (swarm_reason_expanded ? "  ▾" : "  ▸");
+                    float rhw = std::min(colW_sw, measure_text_width(g, r_hdr, fBold) + 22.0f);
+                    RectF rRH(colX_sw, y, rhw, 24.0f);
+                    fill_stroke_surface_rect(g, rRH.X, rRH.Y, rRH.Width, rRH.Height, 6, t.bg_surface, t.border, t);
+                    draw_text_utf8(g, r_hdr, fBold, RectF(rRH.X + 8, rRH.Y, rRH.Width - 12, rRH.Height), t.accent_blue,
+                        Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter, true);
+                    hits.push_back({rRH, "toggle_swarm_reason", 0, ""});
+                    y += 30.0f;
+                    if (swarm_reason_expanded) {
+                        std::string rtxt = sw_cur.reasoning.empty() ? "(Thinking / waiting for reasoning tokens...)" : sw_cur.reasoning;
+                        Pen rl(t.border_strong, 2.0f);
+                        g.DrawLine(&rl, colX_sw + 6.0f, y, colX_sw + 6.0f, y + reason_h - 6.0f);
+                        draw_text_utf8(g, rtxt, fSmall, RectF(colX_sw + 18.0f, y + 2.0f, colW_sw - 24.0f, reason_h), t.text_muted);
+                        y += reason_h + 10.0f;
+                    }
+                }
+
+                // 3. Sub-Agent Tool Calls
+                if (!sw_cur.tool_calls.empty()) {
+                    draw_text_utf8(g, "Tools Used (" + std::to_string(sw_cur.tool_calls.size()) + ")", fBold, RectF(colX_sw, y, colW_sw, 18), t.text_secondary);
+                    y += 22.0f;
+                    for (const auto& wtc : sw_cur.tool_calls) {
+                        float oh = wtc.output.empty() ? 0.0f : std::min(160.0f, measure_text_height(g, wtc.output.substr(0, 900), fCode, colW_sw - 44.0f) + 12.0f);
+                        float ch = 48.0f + oh;
+                        fill_stroke_surface_rect(g, colX_sw, y, colW_sw, ch, 8, t.bg_surface, t.border, t);
+                        Color tc_col = wtc.status == "done" ? t.accent_green : (wtc.status == "denied" || wtc.status == "error" ? t.accent_red : t.accent_amber);
+                        std::string tag = (wtc.name == "web_search" || wtc.name == "fetch_url") ? "[Web] " : "[Tool] ";
+                        draw_text_utf8(g, tag + wtc.name + "  (" + wtc.status + ")", fBold, RectF(colX_sw + 12, y + 6, colW_sw - 24, 18), tc_col);
+                        draw_text_utf8(g, wtc.arguments, fSmall, RectF(colX_sw + 12, y + 24, colW_sw - 24, 18), t.text_muted, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, true);
+                        if (!wtc.output.empty()) {
+                            draw_text_utf8(g, wtc.output.substr(0, 900), fCode, RectF(colX_sw + 12, y + 44, colW_sw - 24, oh - 4), t.text_secondary);
+                        }
+                        y += ch + 8.0f;
+                    }
+                    y += 6.0f;
+                }
+
+                // 4. Sub-Agent Output / Answer
+                for (int pi = 0; pi < (int)out_parts.size(); ++pi) {
+                    const auto& p = out_parts[pi];
+                    if (p.is_code) {
+                        std::string ckey = code_block_key(sw_key_prefix, pi);
+                        bool is_exp = expanded_code_blocks.count(ckey) > 0;
+                        float ch = out_hs[pi];
+                        fill_stroke_surface_rect(g, colX_sw, y, colW_sw, ch, 8, t.bg_code, t.border, t);
+                        int nlines = count_lines_in_text(p.text);
+                        std::string hdr_lbl = std::string(is_exp ? "▾  " : "▸  ")
+                            + (p.lang.empty() ? "code" : p.lang)
+                            + "  ·  " + std::to_string(nlines) + (nlines == 1 ? " line" : " lines");
+                        RectF rHT(colX_sw + 6, y + 3, colW_sw - 252, 26);
+                        draw_text_utf8(g, hdr_lbl, fSmall, RectF(rHT.X + 6, rHT.Y, rHT.Width - 6, rHT.Height),
+                            t.text_secondary, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter, true);
+                        hits.push_back({rHT, "toggle_code", 0, ckey});
+
+                        std::string payload_code = p.lang + "\x1F" + p.text;
+                        RectF rCp(colX_sw + colW_sw - 56, y + 5, 48, 22);
+                        RectF rSv(colX_sw + colW_sw - 108, y + 5, 46, 22);
+                        RectF rPv(colX_sw + colW_sw - 172, y + 5, 58, 22);
+                        RectF rSh(colX_sw + colW_sw - 228, y + 5, 50, 22);
+                        fill_stroke_surface_rect(g, rSh.X, rSh.Y, rSh.Width, rSh.Height, 5, is_exp ? t.bg_surface_active : t.bg_surface, t.border, t);
+                        draw_text_utf8(g, is_exp ? "Hide" : "Show", fSmall, rSh, t.text_primary, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                        hits.push_back({rSh, "toggle_code", 0, ckey});
+                        fill_surface_rect(g, rPv.X, rPv.Y, rPv.Width, rPv.Height, 5, t.accent_blue, t);
+                        draw_text_utf8(g, "Preview", fSmall, rPv, Color(255, 255, 255, 255), Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                        hits.push_back({rPv, "preview_code", 0, payload_code});
+                        fill_surface_rect(g, rSv.X, rSv.Y, rSv.Width, rSv.Height, 5, t.bg_surface_active, t);
+                        draw_text_utf8(g, "Save", fSmall, rSv, t.text_primary, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                        hits.push_back({rSv, "save_code", 0, payload_code});
+                        fill_surface_rect(g, rCp.X, rCp.Y, rCp.Width, rCp.Height, 5, t.bg_surface_active, t);
+                        draw_text_utf8(g, "Copy", fSmall, rCp, t.text_primary, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                        hits.push_back({rCp, "copy_code", 0, p.text});
+                        if (is_exp) {
+                            Pen cdiv(t.border, 1.0f);
+                            g.DrawLine(&cdiv, colX_sw + 8.0f, y + 31.0f, colX_sw + colW_sw - 8.0f, y + 31.0f);
+                            draw_text_utf8(g, p.text, fCode, RectF(colX_sw + 12, y + 36, colW_sw - 24, ch - 40), t.text_primary);
+                        }
+                        y += ch + 8.0f;
+                    } else {
+                        draw_markdown_layout(g, out_mds[pi], colX_sw, y, 9.6f * fs, t, t.text_primary);
+                        y += out_hs[pi] + 8.0f;
+                    }
+                }
+
+                // Footer Copy Output button
+                RectF rCopySw(colX_sw, y + 4.0f, 110.0f, 26.0f);
+                fill_stroke_surface_rect(g, rCopySw.X, rCopySw.Y, rCopySw.Width, rCopySw.Height, 6, t.bg_surface, t.border, t);
+                draw_text_utf8(g, "Copy Output", fSmall, rCopySw, t.text_primary, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                hits.push_back({rCopySw, "copy_code", 0, sw_cur.output});
+                if (sw_cur.status == "running") {
+                    draw_text_utf8(g, "Live updating... (Esc to return to Lead)", fSmall, RectF(colX_sw + 122.0f, y + 4.0f, colW_sw - 122.0f, 26.0f),
+                        t.accent_amber, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter);
+                }
+                g.ResetClip();
+
+                if (!toast_text.empty() && GetTickCount64() < toast_until) {
+                    float tw = std::min(420.0f, measure_text_width(g, toast_text, fSmall) + 28.0f);
+                    RectF tr((W - tw) * 0.5f, 16, tw, 30);
+                    fill_stroke_round_rect(g, tr.X, tr.Y, tr.Width, tr.Height, 15, t.bg_surface_active, t.accent_blue);
+                    draw_text_utf8(g, toast_text, fSmall, tr, t.text_primary, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                }
+                blit_dirty();
+                layout_child_controls(W, H);
+                return;
+            }
+        }
+
         bool is_empty_chat = conv.messages.empty();
 
         // Auto-grow composer pill height cleanly as the user adds lines with Shift+Enter (1..8 lines visible!)
@@ -2001,17 +2290,23 @@ public:
 
         // === 3. WELCOME SCREEN OR CHAT HISTORY ===
         if (is_empty_chat) {
-            draw_text_utf8(g, "Hello there", fHero, RectF(colX, compY - 92 - (format_bar_open ? 34.0f : 0.0f) - preview_box_h, colW, 40),
+            draw_text_utf8(g, pick_welcome_greeting(conv.id), fHero, RectF(colX, compY - 92 - (format_bar_open ? 34.0f : 0.0f) - preview_box_h, colW, 40),
                 t.text_primary, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
             draw_text_utf8(g, "Type a message or upload files to get started", fSub, RectF(colX, compY - 46 - (format_bar_open ? 34.0f : 0.0f) - preview_box_h, colW, 26),
                 t.text_muted, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
-            // Only show status at bottom when initializing, offline, or reporting an error
-            if (is_offline_effective()) {
-                draw_text_utf8(g, "Offline — running local models only", fSmall, RectF(mainX + 16, (float)H - 28, mainW - 32, 18),
+            // Always show model loading / error status even while offline!
+            bool off_now = is_offline_effective();
+            bool eng_busy = engine_loading.load();
+            bool eng_err = engine_error.load();
+            if (off_now && (eng_busy || eng_err)) {
+                draw_text_utf8(g, "Offline · " + engine_status, fSmall, RectF(mainX + 16, (float)H - 28, mainW - 32, 18),
+                    eng_err ? t.accent_red : t.accent_amber, Gdiplus::StringAlignmentCenter);
+            } else if (off_now) {
+                draw_text_utf8(g, "Offline - running local models only", fSmall, RectF(mainX + 16, (float)H - 28, mainW - 32, 18),
                     t.accent_amber, Gdiplus::StringAlignmentCenter);
             } else if (engine_status.rfind("Ready", 0) != 0 && !engine_status.empty()) {
                 draw_text_utf8(g, engine_status, fSmall, RectF(mainX + 16, (float)H - 28, mainW - 32, 18),
-                    t.text_muted, Gdiplus::StringAlignmentCenter);
+                    eng_err ? t.accent_red : t.text_muted, Gdiplus::StringAlignmentCenter);
             }
         } else {
             float viewTop = topY + 14.0f;
@@ -2048,6 +2343,7 @@ public:
                 for (const auto& sw : m.swarm_results) {
                     hk = fnv1a_str(hk, sw.status);
                     hk = fnv1a_i64(hk, (int64_t)sw.output.size());
+                    hk = fnv1a_i64(hk, (int64_t)sw.reasoning.size());
                     hk = fnv1a_i64(hk, (int64_t)sw.tool_calls.size());
                 }
                 for (int ek = 0; ek < 64; ++ek) {
@@ -2247,19 +2543,28 @@ public:
                                 }
                                 y += ch + 6.0f;
                             }
-                            // Swarm sub-agents inside Reasoning!
-                            for (const auto& sw_item : m.swarm_results) {
+                            // Swarm sub-agents inside Reasoning (clickable to enter sub-agent chat!)
+                            for (int sw_i = 0; sw_i < (int)m.swarm_results.size(); ++sw_i) {
+                                const auto& sw_item = m.swarm_results[sw_i];
                                 float th = sw_item.tool_calls.empty() ? 0.0f : ((float)std::min<size_t>(4, sw_item.tool_calls.size()) * 17.0f + 4.0f);
                                 float oh = sw_item.output.empty() ? 0.0f : std::min(104.0f, measure_text_height(g, sw_item.output.substr(0, 420), fSmall, colW - 52.0f) + 10.0f);
                                 float ch = 48.0f + th + oh;
-                                fill_surface_rect(g, colX + 18, y, colW - 20, ch, 8, t.bg_surface, t);
-                                stroke_surface_rect(g, colX + 18, y, colW - 20, ch, 8, t.accent_blue, t);
+                                RectF swCard(colX + 18, y, colW - 20, ch);
+                                bool sw_hov = is_hovered("open_swarm_chat", sw_i);
+                                fill_surface_rect(g, swCard.X, swCard.Y, swCard.Width, swCard.Height, 8,
+                                    sw_hov ? t.bg_surface_hover : t.bg_surface, t);
+                                stroke_surface_rect(g, swCard.X, swCard.Y, swCard.Width, swCard.Height, 8, t.accent_blue, t);
                                 Color stc = sw_item.status == "done" ? t.accent_green : (sw_item.status == "error" ? t.accent_red : t.accent_amber);
                                 std::string sk_tag = sw_item.skill.empty() ? "" : (" [/" + sw_item.skill + "]");
                                 char tps_buf[32] = {};
                                 if (sw_item.tps > 0.0) std::snprintf(tps_buf, sizeof(tps_buf), " · %.1f tk/s", sw_item.tps);
                                 draw_text_utf8(g, "[Swarm W" + std::to_string(std::max(1, sw_item.wave)) + "] " + sw_item.name + " (" + sw_item.role + ") · " + sw_item.model + sk_tag + " [" + sw_item.status + "]" + tps_buf,
-                                    fBold, RectF(colX + 28, y + 5, colW - 40, 18), stc, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, true);
+                                    fBold, RectF(colX + 28, y + 5, colW - 132, 18), stc, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, true);
+
+                                RectF rOpenSw(colX + colW - 94.0f, y + 4.0f, 84.0f, 20.0f);
+                                fill_stroke_surface_rect(g, rOpenSw.X, rOpenSw.Y, rOpenSw.Width, rOpenSw.Height, 5, t.bg_surface_active, t.accent_blue, t);
+                                draw_text_utf8(g, "Open Chat ->", fMicro, rOpenSw, t.accent_blue, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+
                                 draw_text_utf8(g, "Task: " + sw_item.task, fSmall, RectF(colX + 28, y + 24, colW - 40, 18), t.text_muted, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, true);
                                 float sy_in = y + 43.0f;
                                 for (size_t wi = 0; wi < sw_item.tool_calls.size() && wi < 4; ++wi) {
@@ -2273,6 +2578,7 @@ public:
                                 if (!sw_item.output.empty()) {
                                     draw_text_utf8(g, sw_item.output.substr(0, 420), fSmall, RectF(colX + 28, sy_in, colW - 40, oh - 4), t.text_secondary);
                                 }
+                                hits.push_back({swCard, "open_swarm_chat", sw_i, m.id});
                                 y += ch + 6.0f;
                             }
                             Pen rLine(t.border_strong, 2.0f);
@@ -2543,7 +2849,50 @@ public:
             draw_text_utf8(g, mi.size_badge, fMicro, br, t.text_secondary, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
         }
         hits.push_back({btn_model_rect, "btn_model", 0, ""});
-        rx -= (totalMW + 8.0f);
+        rx -= (totalMW + 6.0f);
+
+        // Model Loading / Error indicator right next to the Model Picker (visible online AND offline!)
+        if (engine_loading.load()) {
+            float lw = 74.0f;
+            RectF rLoad(rx - lw, btnRowY + 5.0f, lw, 22.0f);
+            fill_stroke_surface_rect(g, rLoad.X, rLoad.Y, rLoad.Width, rLoad.Height, 6, t.bg_surface_active, t.accent_amber, t);
+            // Tiny spinner arc (animated when animations ON, static ring in Hyper Mode)
+            Pen bgSp(Color(80, t.accent_amber.GetR(), t.accent_amber.GetG(), t.accent_amber.GetB()), 1.8f);
+            Pen fgSp(t.accent_amber, 1.8f);
+            g.DrawEllipse(&bgSp, rLoad.X + 7.0f, rLoad.Y + 6.0f, 10.0f, 10.0f);
+            g.DrawArc(&fgSp, rLoad.X + 7.0f, rLoad.Y + 6.0f, 10.0f, 10.0f, is_hyper ? -90.0f : loading_angle, 130.0f);
+            draw_text_utf8(g, "Loading", fMicro, RectF(rLoad.X + 20.0f, rLoad.Y, rLoad.Width - 22.0f, rLoad.Height),
+                t.accent_amber, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter);
+            rx -= (lw + 6.0f);
+        } else if (engine_error.load() && !settings.target_model.empty()) {
+            float ew = 62.0f;
+            RectF rErr(rx - ew, btnRowY + 5.0f, ew, 22.0f);
+            fill_stroke_surface_rect(g, rErr.X, rErr.Y, rErr.Width, rErr.Height, 6, t.bg_surface_active, t.accent_red, t);
+            draw_text_utf8(g, "! Retry", fMicro, rErr, t.accent_red, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+            hits.push_back({rErr, "retry_engine", 0, ""});
+            rx -= (ew + 6.0f);
+        }
+
+        // Quick Computer Use mode switcher pill (ONLY shown when Computer Use is enabled!)
+        if (settings.computer_use_enabled) {
+            std::string culbl = short_cu_label(settings.computer_use_mode) + " ▾";
+            float cuw = measure_text_width(g, culbl, fMicro) + 22.0f;
+            btn_cu_rect = RectF(rx - cuw, btnRowY + 4.0f, cuw, 24.0f);
+            bool cu_open = (popover == PopoverKind::ComputerUseMode);
+            Color dotCol = (settings.computer_use_mode == "turbo") ? t.accent_amber
+                : ((settings.computer_use_mode == "closed_turbo") ? t.accent_green : t.accent_blue);
+            fill_stroke_surface_rect(g, btn_cu_rect.X, btn_cu_rect.Y, btn_cu_rect.Width, btn_cu_rect.Height, 6,
+                (cu_open || is_hovered("btn_cu", 0)) ? t.bg_surface_active : t.bg_surface,
+                cu_open ? t.accent_blue : t.border, t);
+            SolidBrush cuDot(dotCol);
+            g.FillEllipse(&cuDot, btn_cu_rect.X + 7.0f, btn_cu_rect.Y + 9.0f, 6.0f, 6.0f);
+            draw_text_utf8(g, culbl, fMicro, RectF(btn_cu_rect.X + 16.0f, btn_cu_rect.Y, btn_cu_rect.Width - 19.0f, btn_cu_rect.Height),
+                t.text_secondary, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter, true);
+            hits.push_back({btn_cu_rect, "btn_cu", 0, ""});
+            rx -= (cuw + 6.0f);
+        } else {
+            btn_cu_rect = RectF(0, 0, 0, 0);
+        }
 
             // Optional animated streaming pulse indicator (zero cost when OFF!)
             if (streaming.load() && settings.anim_sidebar_pulse) {
@@ -2564,6 +2913,7 @@ public:
         float frac = (float)used_tok / (float)std::max(1, active_ctx);
         draw_context_ring(g, btn_ctx_rect.X + 13.0f, btn_ctx_rect.Y + 13.0f, 8.5f, frac, t);
         hits.push_back({btn_ctx_rect, "btn_ctx", 0, ""});
+        right_controls_left_x = btn_ctx_rect.X;
 
         // === 6. FLOATING POPOVERS (Smooth slide-in when anim_transitions ON; instant snap when OFF) ===
         float popSlide = settings.anim_transitions ? (1.0f - popover_anim) * (1.0f - popover_anim) * 12.0f : 0.0f;
@@ -2622,9 +2972,9 @@ public:
             hits.push_back({rHc, "toggle_hyper_ctx", 0, ""});
         }
         else if (popover == PopoverKind::ContextInfo) {
-            // Screenshots 2 & 4: Exact Context breakdown + Speeds + "Compact conversation" button!
+            // Screenshots 2 & 4: Exact Context breakdown + Auto Context Window switch + Speeds + Compact!
             bool has_msgs = !conv.messages.empty();
-            float pw = 310.0f, ph = has_msgs ? 256.0f : 158.0f;
+            float pw = 310.0f, ph = has_msgs ? 310.0f : 212.0f;
             float px = std::max(mainX + 16.0f, std::min((float)W - pw - 16.0f, btn_ctx_rect.X - pw * 0.5f));
             float py = is_empty_chat ? (composer_rect.Y + composer_rect.Height + 10.0f - popSlide) : (composer_rect.Y - ph - 10.0f + popSlide);
             fill_surface_rect(g, px, py, pw, ph, 12, t.bg_popover, t);
@@ -2661,22 +3011,63 @@ public:
             draw_text_utf8(g, "Free space", fSmall, RectF(px + 34, py + 115, 100, 18), t.text_secondary);
             draw_text_utf8(g, r2, fSmall, RectF(px + 140, py + 115, pw - 156, 18), t.text_primary, Gdiplus::StringAlignmentFar);
 
+            // Auto Context Window Toggle Row
+            Pen cp(t.border, 1.0f);
+            g.DrawLine(&cp, px + 16, py + 144, px + pw - 16, py + 144);
+            RectF rAutoCtx(px + 10, py + 150, pw - 20, 48);
+            if (is_hovered("toggle_auto_ctx", 0)) fill_surface_rect(g, rAutoCtx.X, rAutoCtx.Y, rAutoCtx.Width, rAutoCtx.Height, 6, t.bg_surface_hover, t);
+            draw_text_utf8(g, "Auto Context Window", fBold, RectF(rAutoCtx.X + 8, rAutoCtx.Y + 5, rAutoCtx.Width - 56, 18),
+                settings.auto_ctx_window ? t.accent_blue : t.text_primary);
+            char ac_sub[96];
+            if (settings.auto_ctx_window)
+                std::snprintf(ac_sub, sizeof(ac_sub), "VRAM guard ON (active %.0fK)", active_ctx / 1024.0);
+            else
+                std::snprintf(ac_sub, sizeof(ac_sub), "Manual full ctx (%.0fK configured)", settings.ctx_size / 1024.0);
+            draw_text_utf8(g, ac_sub, fMicro, RectF(rAutoCtx.X + 8, rAutoCtx.Y + 25, rAutoCtx.Width - 56, 16), t.text_muted);
+            draw_toggle_switch(g, rAutoCtx.X + rAutoCtx.Width - 44.0f, rAutoCtx.Y + 13.0f, settings.auto_ctx_window, t);
+            hits.push_back({rAutoCtx, "toggle_auto_ctx", 0, ""});
+
             if (has_msgs) {
-                Pen cp(t.border, 1.0f);
-                g.DrawLine(&cp, px + 16, py + 146, px + pw - 16, py + 146);
+                g.DrawLine(&cp, px + 16, py + 202, px + pw - 16, py + 202);
                 char sp1[48], sp2[48];
                 std::snprintf(sp1, sizeof(sp1), "%.1f tk/s", conv.avg_prefill_tps);
                 std::snprintf(sp2, sizeof(sp2), "%.1f tk/s", conv.avg_decode_tps);
-                draw_text_utf8(g, "Average prefill speed", fSmall, RectF(px + 16, py + 156, 160, 18), t.text_secondary);
-                draw_text_utf8(g, sp1, fBold, RectF(px + 180, py + 156, pw - 196, 18), t.text_primary, Gdiplus::StringAlignmentFar);
-                draw_text_utf8(g, "Average decode speed", fSmall, RectF(px + 16, py + 178, 160, 18), t.text_secondary);
-                draw_text_utf8(g, sp2, fBold, RectF(px + 180, py + 178, pw - 196, 18), t.text_primary, Gdiplus::StringAlignmentFar);
+                draw_text_utf8(g, "Average prefill speed", fSmall, RectF(px + 16, py + 210, 160, 18), t.text_secondary);
+                draw_text_utf8(g, sp1, fBold, RectF(px + 180, py + 210, pw - 196, 18), t.text_primary, Gdiplus::StringAlignmentFar);
+                draw_text_utf8(g, "Average decode speed", fSmall, RectF(px + 16, py + 232, 160, 18), t.text_secondary);
+                draw_text_utf8(g, sp2, fBold, RectF(px + 180, py + 232, pw - 196, 18), t.text_primary, Gdiplus::StringAlignmentFar);
 
-                RectF rComp(px + 16, py + 208, pw - 32, 34);
+                RectF rComp(px + 16, py + 262, pw - 32, 34);
                 fill_round_rect(g, rComp.X, rComp.Y, rComp.Width, rComp.Height, 8, t.bg_surface_active);
                 stroke_round_rect(g, rComp.X, rComp.Y, rComp.Width, rComp.Height, 8, t.border);
                 draw_text_utf8(g, "⇕  Compact conversation", fBold, rComp, t.text_primary, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
                 hits.push_back({rComp, "compact_conv", 0, ""});
+            }
+        }
+        else if (popover == PopoverKind::ComputerUseMode && settings.computer_use_enabled) {
+            float pw = 266.0f, ph = 186.0f;
+            float px = std::max(mainX + 16.0f, std::min((float)W - pw - 16.0f, btn_cu_rect.X - 40.0f));
+            float py = is_empty_chat ? (composer_rect.Y + composer_rect.Height + 8.0f - popSlide) : (composer_rect.Y - ph - 8.0f + popSlide);
+            fill_surface_rect(g, px, py, pw, ph, 12, t.bg_popover, t);
+            stroke_surface_rect(g, px, py, pw, ph, 12, t.border_strong, t);
+            draw_text_utf8(g, "Computer Use Access", fMicro, RectF(px + 12, py + 8, pw - 24, 16), t.text_muted);
+
+            struct CuOpt { const char* val; const char* lbl; const char* sub; };
+            static const CuOpt copts[] = {
+                {"turbo",          "Turbo",          "Full PC access · auto-run"},
+                {"request_review", "Request Review", "Full PC access · ask first"},
+                {"closed_turbo",   "Closed Turbo",   "Workspace only · auto-run"},
+                {"closed_request", "Closed Request", "Workspace only · ask first"},
+            };
+            for (int k = 0; k < 4; ++k) {
+                RectF cr(px + 8, py + 28 + k * 38.0f, pw - 16, 34);
+                bool sel = (settings.computer_use_mode == copts[k].val);
+                if (sel) fill_surface_rect(g, cr.X, cr.Y, cr.Width, cr.Height, 6, t.bg_surface_active, t);
+                else if (is_hovered("set_cu_mode", k)) fill_surface_rect(g, cr.X, cr.Y, cr.Width, cr.Height, 6, t.bg_surface_hover, t);
+                if (sel) draw_text_utf8(g, "✓", fSmall, RectF(cr.X + 4, cr.Y, 16, cr.Height), t.accent_blue, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                draw_text_utf8(g, copts[k].lbl, fBold, RectF(cr.X + 24, cr.Y + 2, cr.Width - 30, 16), t.text_primary);
+                draw_text_utf8(g, copts[k].sub, fMicro, RectF(cr.X + 24, cr.Y + 18, cr.Width - 30, 14), t.text_muted);
+                hits.push_back({cr, "set_cu_mode", k, copts[k].val});
             }
         }
         else if (popover == PopoverKind::ModelPicker) {
@@ -3052,9 +3443,54 @@ public:
             if (h.kind == "fmt_list")    { prefix_composer_line("- "); return; }
             if (h.kind == "fmt_quote")   { prefix_composer_line("> "); return; }
             if (h.kind == "fmt_preview") { format_preview_on = !format_preview_on; InvalidateRect(hwnd, nullptr, FALSE); return; }
+            if (h.kind == "open_swarm_chat" && h.idx >= 0 && !h.extra.empty()) {
+                inspect_swarm_msg_id = h.extra;
+                inspect_swarm_idx = h.idx;
+                swarm_scroll_y = 0.0f;
+                swarm_reason_expanded = true;
+                set_popover(PopoverKind::None);
+                SetFocus(hwnd);
+                InvalidateRect(hwnd, nullptr, FALSE); return;
+            }
+            if (h.kind == "close_swarm_chat") {
+                close_swarm_inspector();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                if (edit_composer) SetFocus(edit_composer);
+                return;
+            }
+            if (h.kind == "toggle_swarm_reason") {
+                swarm_reason_expanded = !swarm_reason_expanded;
+                InvalidateRect(hwnd, nullptr, FALSE); return;
+            }
             if (h.kind == "btn_ctx") {
                 set_popover((popover == PopoverKind::ContextInfo) ? PopoverKind::None : PopoverKind::ContextInfo);
                 InvalidateRect(hwnd, nullptr, FALSE); return;
+            }
+            if (h.kind == "toggle_auto_ctx") {
+                settings.auto_ctx_window = !settings.auto_ctx_window;
+                save_settings(paths, settings);
+                if (!settings.target_model.empty() && !streaming.load()) {
+                    show_toast(settings.auto_ctx_window ? "Auto Context ON - reloading engine..." : "Auto Context OFF - reloading at full ctx...");
+                    boot_engine_async(true);
+                } else {
+                    show_toast(settings.auto_ctx_window ? "Auto Context Window ON" : "Auto Context Window OFF");
+                }
+                InvalidateRect(hwnd, nullptr, FALSE); return;
+            }
+            if (h.kind == "btn_cu" && settings.computer_use_enabled) {
+                set_popover((popover == PopoverKind::ComputerUseMode) ? PopoverKind::None : PopoverKind::ComputerUseMode);
+                InvalidateRect(hwnd, nullptr, FALSE); return;
+            }
+            if (h.kind == "set_cu_mode" && !h.extra.empty()) {
+                settings.computer_use_mode = h.extra;
+                save_settings(paths, settings);
+                popover = PopoverKind::None;
+                show_toast("Computer Use: " + short_cu_label(settings.computer_use_mode));
+                InvalidateRect(hwnd, nullptr, FALSE); return;
+            }
+            if (h.kind == "retry_engine") {
+                boot_engine_async(true);
+                return;
             }
             if (h.kind == "btn_model") {
                 refresh_models();
@@ -3485,6 +3921,14 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return TRUE;
         }
         break;
+    case WM_KEYDOWN:
+        if (g_app && wp == VK_ESCAPE && g_app->is_inspecting_swarm()) {
+            g_app->close_swarm_inspector();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            if (g_app->edit_composer) SetFocus(g_app->edit_composer);
+            return 0;
+        }
+        break;
     case WM_MOUSEWHEEL: {
         if (g_app) {
             int delta = GET_WHEEL_DELTA_WPARAM(wp);
@@ -3493,6 +3937,12 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 ScreenToClient(hwnd, &pt);
                 float sbW = g_app->sidebar_visible ? 236.0f : 0.0f;
                 g_app->vision_studio.handle_wheel(pt.x, pt.y, delta, sbW);
+                return 0;
+            }
+            if (g_app->is_inspecting_swarm()) {
+                float step = ((float)delta / 120.0f) * 96.0f;
+                g_app->swarm_scroll_y = std::clamp(g_app->swarm_scroll_y - step, 0.0f, g_app->swarm_max_scroll_y);
+                InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
             float step = ((float)delta / 120.0f) * 96.0f;
@@ -3576,6 +4026,9 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_HC_ENGINE_STATUS:
+        if (g_app) g_app->ensure_anim_timer();
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
     case WM_HC_TITLE_READY:
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;

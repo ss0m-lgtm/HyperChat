@@ -440,6 +440,9 @@ public:
     HWND edit_flow = nullptr;
     HWND edit_strength = nullptr;
     HWND edit_threads = nullptr;
+    HWND edit_batch = nullptr;
+    HWND edit_guidance = nullptr;
+    HWND edit_extra = nullptr;
 
     bool edits_created = false;
     bool components_expanded = false;
@@ -503,6 +506,10 @@ public:
             char stb[32]; std::snprintf(stb, sizeof(stb), "%.2f", s.vision_strength);
             edit_strength = mk(2111, stb, false);
             edit_threads  = mk(2112, std::to_string(s.vision_threads), false);
+            edit_batch    = mk(2113, std::to_string(s.vision_batch), false);
+            char gb[32]; std::snprintf(gb, sizeof(gb), "%.1f", s.vision_guidance);
+            edit_guidance = mk(2114, gb, false);
+            edit_extra    = mk(2115, s.vision_extra_args, false);
             edits_created = true;
         }
         refresh_assets(paths, s, hw);
@@ -510,17 +517,19 @@ public:
 
     void update_font(HFONT font) {
         HWND all[] = {edit_prompt, edit_neg, edit_w, edit_h, edit_steps, edit_cfg, edit_seed,
-                      edit_frames, edit_fps, edit_flow, edit_strength, edit_threads};
+                      edit_frames, edit_fps, edit_flow, edit_strength, edit_threads,
+                      edit_batch, edit_guidance, edit_extra};
         for (HWND h : all) if (h) SendMessageW(h, WM_SETFONT, (WPARAM)font, TRUE);
     }
 
     void hide_edits() {
         HWND all[] = {edit_prompt, edit_neg, edit_w, edit_h, edit_steps, edit_cfg, edit_seed,
-                      edit_frames, edit_fps, edit_flow, edit_strength, edit_threads};
+                      edit_frames, edit_fps, edit_flow, edit_strength, edit_threads,
+                      edit_batch, edit_guidance, edit_extra};
         for (HWND h : all) if (h && IsWindowVisible(h)) ShowWindow(h, SW_HIDE);
     }
 
-    bool owns_edit_id(int id) const { return id >= 2101 && id <= 2112; }
+    bool owns_edit_id(int id) const { return id >= 2101 && id <= 2115; }
 
     void refresh_assets(const AppPaths& paths, const Settings& s, const HardwareProfile& hw) {
         sd_cli_exe = find_sd_cli_exe(paths, s);
@@ -551,6 +560,9 @@ public:
         try { s.vision_flow_shift = std::clamp(std::stod(get_edit_utf8(edit_flow)), 0.0, 20.0); } catch (...) {}
         try { s.vision_strength = std::clamp(std::stod(get_edit_utf8(edit_strength)), 0.05, 1.0); } catch (...) {}
         try { s.vision_threads = std::clamp(std::stoi(get_edit_utf8(edit_threads)), 0, 128); } catch (...) {}
+        try { s.vision_batch = std::clamp(std::stoi(get_edit_utf8(edit_batch)), 1, 8); } catch (...) {}
+        try { s.vision_guidance = std::clamp(std::stod(get_edit_utf8(edit_guidance)), 0.0, 30.0); } catch (...) {}
+        s.vision_extra_args = get_edit_utf8(edit_extra);
     }
 
     void sync_settings_to_edits(const Settings& s) {
@@ -570,6 +582,9 @@ public:
         sd(edit_flow, s.vision_flow_shift, "%.1f");
         sd(edit_strength, s.vision_strength, "%.2f");
         si(edit_threads, s.vision_threads);
+        si(edit_batch, s.vision_batch);
+        sd(edit_guidance, s.vision_guidance, "%.1f");
+        if (edit_extra) SetWindowTextW(edit_extra, utf8_to_wide(s.vision_extra_args).c_str());
     }
 
     void apply_recipe(Settings& s, const std::string& recipe) {
@@ -593,7 +608,8 @@ public:
 
     void apply_layout() {
         HWND all[] = {edit_prompt, edit_neg, edit_w, edit_h, edit_steps, edit_cfg, edit_seed,
-                      edit_frames, edit_fps, edit_flow, edit_strength, edit_threads};
+                      edit_frames, edit_fps, edit_flow, edit_strength, edit_threads,
+                      edit_batch, edit_guidance, edit_extra};
         for (HWND h : all) {
             if (!h) continue;
             bool found = false;
@@ -721,6 +737,10 @@ public:
         hits.push_back({RectF(segX, segY, segW * 0.5f, segH), "v_mode_img", 0, ""});
         hits.push_back({RectF(segX + segW * 0.5f, segY, segW * 0.5f, segH), "v_mode_vid", 0, ""});
 
+        // Advanced Mode toggle pill right beside Image|Video
+        pill_btn(RectF(segX + segW + 10.0f, segY, 96.0f, segH),
+            s.vision_advanced_mode ? "Advanced ●" : "Advanced", s.vision_advanced_mode, "v_toggle_adv");
+
         // Right: Compact Engine Status + Models + Logs
         float hx = mainX + mainW - 18.0f;
         hx -= 66.0f;
@@ -762,12 +782,14 @@ public:
         float cx = mainX + 18.0f;
         float cw = left_pane_w - 36.0f;
 
-        // Sub-tabs bar (Create | Models | Tune)
+        // Sub-tabs bar (Simple: Create | Models; Advanced: Create | Models | Advanced)
         float tabY = bodyY + 12.0f;
         float tabH = 30.0f;
-        float tabW = (cw - 8.0f) / 3.0f;
-        static const char* stabs[] = {"Create", "Models", "Tune"};
-        for (int k = 0; k < 3; ++k) {
+        int n_tabs = s.vision_advanced_mode ? 3 : 2;
+        if (!s.vision_advanced_mode && studio_tab > 1) studio_tab = 0;
+        float tabW = (cw - (float)(n_tabs - 1) * 4.0f) / (float)n_tabs;
+        static const char* stabs[] = {"Create", "Models", "Advanced"};
+        for (int k = 0; k < n_tabs; ++k) {
             RectF tr(cx + k * (tabW + 4.0f), tabY, tabW, tabH);
             bool act = (studio_tab == k);
             if (act) fill_stroke_surface_rect(g, tr.X, tr.Y, tr.Width, tr.Height, 7, t.bg_surface_active, t.accent_blue, t);
@@ -865,6 +887,25 @@ public:
                 y += 44.0f;
             }
 
+            if (s.vision_advanced_mode) {
+                draw_text_utf8(g, "Quick Advanced Controls", fBold, RectF(cx, y, cw, 18), t.accent_blue); y += 22.0f;
+                float w4 = (cw - 18.0f) / 4.0f;
+                draw_text_utf8(g, "Steps", fMicro, RectF(cx, y, w4, 14), t.text_muted);
+                draw_text_utf8(g, "CFG", fMicro, RectF(cx + (w4 + 6), y, w4, 14), t.text_muted);
+                draw_text_utf8(g, "Batch", fMicro, RectF(cx + 2 * (w4 + 6), y, w4, 14), t.text_muted);
+                draw_text_utf8(g, "Seed", fMicro, RectF(cx + 3 * (w4 + 6), y, w4, 14), t.text_muted);
+                y += 16.0f;
+                draw_edit(edit_steps, cx, y, w4, 28, clipTop, clipBot);
+                draw_edit(edit_cfg, cx + (w4 + 6), y, w4, 28, clipTop, clipBot);
+                draw_edit(edit_batch, cx + 2 * (w4 + 6), y, w4, 28, clipTop, clipBot);
+                draw_edit(edit_seed, cx + 3 * (w4 + 6), y, w4, 28, clipTop, clipBot);
+                y += 36.0f;
+                float hw2 = (cw - 6.0f) * 0.5f;
+                pill_btn(RectF(cx, y, hw2, 26), "Sampler: " + s.vision_sampler, false, "v_cycle_sampler");
+                pill_btn(RectF(cx + hw2 + 6, y, hw2, 26), "More in Advanced ->", false, "v_stab", 2);
+                y += 36.0f;
+            }
+
             if (is_offline_effective()) {
                 fill_stroke_surface_rect(g, cx, y, cw, 32, 8, t.bg_surface, t.accent_amber, t);
                 draw_text_utf8(g, "Offline mode — local models ready to generate.", fMicro, RectF(cx + 12, y, cw - 24, 32),
@@ -917,6 +958,31 @@ public:
                 float hw2 = (cw - 6.0f) * 0.5f;
                 pill_btn(RectF(cx, y, hw2, 26), "Sampler: " + s.vision_sampler, false, "v_cycle_sampler");
                 pill_btn(RectF(cx + hw2 + 6, y, hw2, 26), "Sched: " + s.vision_scheduler, false, "v_cycle_sched");
+                y += 34.0f;
+
+                // Batch, Distilled Guidance (FLUX), CLIP Skip, RNG Type
+                float w2 = (cw - 8.0f) * 0.5f;
+                draw_text_utf8(g, "Batch Count (1-8)", fMicro, RectF(cx, y, w2, 14), t.text_muted);
+                draw_text_utf8(g, "Distilled Guidance (FLUX)", fMicro, RectF(cx + w2 + 8, y, w2, 14), t.text_muted);
+                y += 16.0f;
+                draw_edit(edit_batch, cx, y, w2, 28, clipTop, clipBot);
+                draw_edit(edit_guidance, cx + w2 + 8, y, w2, 28, clipTop, clipBot);
+                y += 36.0f;
+
+                draw_text_utf8(g, "CLIP Skip", fMicro, RectF(cx, y, w2, 14), t.text_muted);
+                draw_text_utf8(g, "RNG Type", fMicro, RectF(cx + w2 + 8, y, w2, 14), t.text_muted);
+                y += 16.0f;
+                {
+                    const int cs_vals[] = {-1, 1, 2};
+                    const char* cs_lbls[] = {"Auto", "1", "2"};
+                    float cbw = (w2 - 8.0f) / 3.0f;
+                    for (int k = 0; k < 3; ++k) {
+                        pill_btn(RectF(cx + k * (cbw + 4.0f), y, cbw, 26), cs_lbls[k], s.vision_clip_skip == cs_vals[k], "v_clip_skip", cs_vals[k]);
+                    }
+                    float rbw = (w2 - 4.0f) * 0.5f;
+                    pill_btn(RectF(cx + w2 + 8, y, rbw, 26), "CUDA", s.vision_rng != "std_default", "v_rng", 0, "cuda");
+                    pill_btn(RectF(cx + w2 + 8 + rbw + 4, y, rbw, 26), "Std", s.vision_rng == "std_default", "v_rng", 1, "std_default");
+                }
                 y += 38.0f;
             }
 
@@ -967,6 +1033,9 @@ public:
                 draw_edit(edit_threads, cx + cw - 70, y, 70, 26, clipTop, clipBot);
                 y += 38.0f;
             }
+
+            draw_text_utf8(g, "Extra sd-cli Flags (optional)", fMicro, RectF(cx, y, cw, 14), t.text_muted); y += 18.0f;
+            draw_edit(edit_extra, cx, y, cw, 28, clipTop, clipBot); y += 36.0f;
 
             RectF rCliTog(cx, y, cw, 22);
             draw_text_utf8(g, std::string(cli_preview_expanded ? "▾  Hide CLI command" : "▸  Show CLI command"),
@@ -1130,8 +1199,20 @@ public:
             }
             if (h.id == "v_mode_img") { s.vision_mode = "image"; save_settings(paths, s); InvalidateRect(owner, nullptr, FALSE); return true; }
             if (h.id == "v_mode_vid") { s.vision_mode = "video"; save_settings(paths, s); InvalidateRect(owner, nullptr, FALSE); return true; }
+            if (h.id == "v_toggle_adv") {
+                sync_edits_to_settings(s);
+                s.vision_advanced_mode = !s.vision_advanced_mode;
+                if (!s.vision_advanced_mode && studio_tab > 1) studio_tab = 0;
+                if (s.vision_advanced_mode) studio_tab = 2;
+                scroll_y = 0;
+                save_settings(paths, s);
+                InvalidateRect(owner, nullptr, FALSE);
+                return true;
+            }
+            if (h.id == "v_clip_skip") { s.vision_clip_skip = h.val; save_settings(paths, s); InvalidateRect(owner, nullptr, FALSE); return true; }
+            if (h.id == "v_rng")       { s.vision_rng = h.extra; save_settings(paths, s); InvalidateRect(owner, nullptr, FALSE); return true; }
             if (h.id == "v_recipe") { sync_edits_to_settings(s); apply_recipe(s, h.extra); save_settings(paths, s); InvalidateRect(owner, nullptr, FALSE); return true; }
-            if (h.id == "v_stab") { studio_tab = h.val; scroll_y = 0; InvalidateRect(owner, nullptr, FALSE); return true; }
+            if (h.id == "v_stab") { sync_edits_to_settings(s); studio_tab = h.val; scroll_y = 0; InvalidateRect(owner, nullptr, FALSE); return true; }
             if (h.id == "v_toggle_neg") { neg_expanded = !neg_expanded; InvalidateRect(owner, nullptr, FALSE); return true; }
             if (h.id == "v_toggle_cli") { cli_preview_expanded = !cli_preview_expanded; InvalidateRect(owner, nullptr, FALSE); return true; }
             if (h.id == "v_clr_model") { s.vision_model.clear(); save_settings(paths, s); InvalidateRect(owner, nullptr, FALSE); return true; }

@@ -6,7 +6,7 @@ No Electron. No Chromium. No Node.js. No Python. No Docker. No background GPU co
 
 Every popular local AI desktop app wraps a full web browser around a chat box and burns 350-900 MB of RAM plus GPU memory before you type a single token. **Hyper Chat** is a single static-CRT Windows executable (`HyperChat.exe`, ~1.8 MB) built directly on Win32, GDI/GDI+, WinHTTP, and DXGI - engineered so 100% of your hardware goes to inference instead of UI bloat.
 
-[Live GitHub Pages Showcase](https://ss0m-lgtm.github.io/HyperChat/) | [Download v1.1.1](https://github.com/ss0m-lgtm/HyperChat/releases/latest) | [Build from Source](#build-from-source)
+[Live GitHub Pages Showcase](https://ss0m-lgtm.github.io/HyperChat/) | [Download v1.2.0](https://github.com/ss0m-lgtm/HyperChat/releases/latest) | [Build from Source](#build-from-source)
 
 ![Hyper Chat Task Manager Proof - 2.3 MB UI RAM, 0% GPU, 28.26 tok/s on Qwen3.5 9B](docs/screenshot-proof.png)
 
@@ -31,6 +31,8 @@ Every popular local AI desktop app wraps a full web browser around a chat box an
 | **Built-in Voice STT & TTS** | **Whisper.cpp + Windows SAPI5 / Piper** (0 MB idle, 100% offline capable) | No | Limited | Browser API / external |
 | **Built-in HTML/Code Preview** | **Hyper Web** (lazy WebView2 loads 0 DLLs until you click Preview) | No | Always-on Chromium | Browser tab |
 | **True Offline Airgap Mode** | **Auto Wi-Fi Detection + Manual Airgap Toggle** (loopback always works) | Partial | Partial | Localhost only |
+| **Multi-Device Model Pool + Compare** | **N-Slot GPU / iGPU / CPU Pool + 2-3 Col Arena** (parallel TTFT, tok/s, fastest badge, concurrent multi-job chats) | Single model | Single model | Manual |
+| **Multimodal VLM + Per-Model Presets** | **Auto `--mmproj` VLM Image Chat + Per-Model Overrides** (`ctx`, `ngl`, device, backend, sampling) | Partial | Partial | Partial |
 | **Custom Engine Support** | **`llama-server.exe` + Opt-in Experimental `hyper-engine.exe`** | Closed runtime | llama.cpp / Cortex | Remote API only |
 | **Telemetry / Accounts** | **Zero telemetry, zero accounts, factory-fresh** | Closed source / telemetry | Account prompts / updates | Account DB required |
 
@@ -89,9 +91,15 @@ Small local models normally choke when trying to read 1,000+ line source files. 
 - Includes full **Performance & Offloading Lab** (`Settings -> Performance`): GPU layer count (`-ngl`), Vulkan / Hybrid / CPU offload, KV cache quantization (`f16` / `q8_0` / `q4_0`), KV/op offload toggles, `--fit` VRAM spill, MoE CPU offload, custom `-ot` tensor overrides, `dio`/`mmap`/`mlock`, `-cram` cap, CPU threads/batch/priority/poll, Flash Attention, and n-gram speculative decoding.
 - Includes **Polaris Turbo Vulkan** auto-tuning for AMD RX 400/500 series GPUs and an opt-in **Experimental Hyper-Engine** card (`Settings -> Performance`) for users running custom [HyperEngine](https://github.com/ss0m-lgtm/HyperEngine) (`hyper-engine.exe`) builds with automatic fallback to `llama-server.exe`.
 
+### 7. Multi-Device Model Pool, Side-by-Side Compare (Arena) & Concurrent Multi-Job
+- **Multi-Device N-Slot Model Pool:** Detects all GPUs (`Vulkan0` dGPU, `Vulkan1` iGPU/secondary GPU) plus `CPU` via DXGI and runs multiple models simultaneously on separate ports (`port+2`, `port+3`, ...), all bound to the Windows Job Object so exiting leaves zero orphan processes.
+- **Side-by-Side Compare (Arena):** Open **Compare** from the sidebar to run 2 or 3 models/devices/backends side-by-side in parallel (e.g. `HyperEngine` vs `llama.cpp`, or `dGPU` vs `CPU`) with floating dropdown selectors, live **TTFT**, **tok/s**, token counts, collapsible reasoning, and an automatic **FASTEST** winner badge.
+- **Concurrent Multi-Job Chats:** Start a generation in Chat A, switch to Chat B (or route it to a running CPU/GPU Pool Slot), and run both concurrently with `0 ms` selective per-job Stop (`● N jobs` indicator in the sidebar).
+- **Multimodal VLM (`--mmproj`) & Per-Model Presets:** Auto-detects matching `mmproj*.gguf` files (or pick one manually in `Settings -> Developer`), sends attached `.png/.jpg/.webp/.gif/.bmp` images as multimodal `image_url` payloads, and saves per-model `ctx`/`ngl`/device/backend/sampling presets alongside `presence_penalty`, `frequency_penalty`, `seed`, and `--split-mode`.
+
 ---
 
-## Release Editions (v1.1.1)
+## Release Editions (v1.2.0)
 
 Hyper Chat ships in 4 release archives on [GitHub Releases](https://github.com/ss0m-lgtm/HyperChat/releases/latest):
 

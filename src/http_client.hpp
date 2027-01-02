@@ -179,19 +179,36 @@ struct StreamChunk {
     std::string error;
 };
 
+struct ActiveStreamEntry {
+    const std::atomic<bool>* cancel_key = nullptr;
+    std::shared_ptr<std::atomic<HINTERNET>> handle;
+};
 inline std::mutex& active_streams_mutex() {
     static std::mutex m;
     return m;
 }
-inline std::vector<std::shared_ptr<std::atomic<HINTERNET>>>& active_stream_handles() {
-    static std::vector<std::shared_ptr<std::atomic<HINTERNET>>> v;
+inline std::vector<ActiveStreamEntry>& active_stream_handles() {
+    static std::vector<ActiveStreamEntry> v;
     return v;
+}
+inline void abort_streams_for(const std::atomic<bool>& cancel_flag) {
+    std::vector<std::shared_ptr<std::atomic<HINTERNET>>> snap;
+    {
+        std::lock_guard<std::mutex> lk(active_streams_mutex());
+        for (const auto& e : active_stream_handles()) {
+            if (e.cancel_key == &cancel_flag) snap.push_back(e.handle);
+        }
+    }
+    for (auto& slot : snap) {
+        HINTERNET h = slot->exchange(nullptr);
+        if (h) WinHttpCloseHandle(h);
+    }
 }
 inline void abort_all_active_streams() {
     std::vector<std::shared_ptr<std::atomic<HINTERNET>>> snap;
     {
         std::lock_guard<std::mutex> lk(active_streams_mutex());
-        snap = active_stream_handles();
+        for (const auto& e : active_stream_handles()) snap.push_back(e.handle);
     }
     for (auto& slot : snap) {
         HINTERNET h = slot->exchange(nullptr);
@@ -232,7 +249,7 @@ inline bool http_stream_sse(
     auto req_slot = std::make_shared<std::atomic<HINTERNET>>(hReq);
     {
         std::lock_guard<std::mutex> lk(active_streams_mutex());
-        active_stream_handles().push_back(req_slot);
+        active_stream_handles().push_back({&cancel_flag, req_slot});
     }
     if (!cancel_flag.load()) {
         const wchar_t* hdrs = L"Content-Type: application/json\r\nAccept: text/event-stream\r\n";
@@ -304,7 +321,9 @@ cleanup:
     {
         std::lock_guard<std::mutex> lk(active_streams_mutex());
         auto& v = active_stream_handles();
-        v.erase(std::remove(v.begin(), v.end(), req_slot), v.end());
+        v.erase(std::remove_if(v.begin(), v.end(), [&](const ActiveStreamEntry& e) {
+            return e.handle == req_slot;
+        }), v.end());
     }
     if (HINTERNET h = req_slot->exchange(nullptr)) WinHttpCloseHandle(h);
     WinHttpCloseHandle(hConnect);

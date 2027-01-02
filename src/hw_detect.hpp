@@ -9,8 +9,24 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace hc {
+
+struct ComputeDevice {
+    std::string id;       // "Vulkan0", "Vulkan1", ..., "CPU"
+    std::string name;
+    std::string vendor;   // "AMD" | "NVIDIA" | "Intel" | "CPU" | "Other"
+    uint64_t vram_mb = 0; // dedicated VRAM (or system RAM for CPU)
+    bool is_integrated = false;
+    bool is_cpu = false;
+
+    std::string short_label() const {
+        if (is_cpu) return "CPU (" + std::to_string(vram_mb / 1024) + "GB RAM)";
+        std::string tag = is_integrated ? "iGPU" : "GPU";
+        return id + " · " + tag + " (" + std::to_string(vram_mb) + "MB)";
+    }
+};
 
 inline std::string wide_to_utf8(const std::wstring& w) {
     if (w.empty()) return {};
@@ -41,6 +57,12 @@ struct HardwareProfile {
     int recommended_threads = 2;
     int recommended_cram_mb = 256;
     std::string recommended_backend = "Vulkan";
+    std::vector<ComputeDevice> devices;
+
+    const ComputeDevice* find_device(const std::string& id) const {
+        for (const auto& d : devices) if (d.id == id) return &d;
+        return nullptr;
+    }
 
     std::string summary() const {
         char buf[256];
@@ -94,31 +116,71 @@ inline HardwareProfile detect_hardware() {
         hw.is_low_ram = (hw.ram_total_mb <= 10240ULL);
     }
 
-    // Enumerate DXGI adapters to pick the highest-VRAM discrete GPU (0% GPU usage, query only)
+    // Enumerate all DXGI adapters (dGPU + iGPU, 0% GPU usage, query only)
+    struct RawGpu {
+        std::string name;
+        std::string vendor;
+        uint64_t vram_mb = 0;
+        uint64_t shared_mb = 0;
+        bool is_integrated = false;
+    };
+    std::vector<RawGpu> gpus;
     IDXGIFactory1* factory = nullptr;
     if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&factory)) && factory) {
         UINT idx = 0;
         IDXGIAdapter1* adapter = nullptr;
-        uint64_t best_vram = 0;
         while (factory->EnumAdapters1(idx++, &adapter) != DXGI_ERROR_NOT_FOUND) {
             DXGI_ADAPTER_DESC1 desc{};
             if (SUCCEEDED(adapter->GetDesc1(&desc))) {
                 if (!(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
-                    uint64_t mb = desc.DedicatedVideoMemory / (1024ULL * 1024ULL);
-                    if (mb > best_vram || best_vram == 0) {
-                        best_vram = mb;
-                        hw.vram_mb = mb;
-                        hw.gpu_name = wide_to_utf8(desc.Description);
-                        if (desc.VendorId == 0x1002) hw.gpu_vendor = "AMD";
-                        else if (desc.VendorId == 0x10DE) hw.gpu_vendor = "NVIDIA";
-                        else if (desc.VendorId == 0x8086) hw.gpu_vendor = "Intel";
-                        else hw.gpu_vendor = "Other";
-                    }
+                    RawGpu g;
+                    g.vram_mb = desc.DedicatedVideoMemory / (1024ULL * 1024ULL);
+                    g.shared_mb = desc.SharedSystemMemory / (1024ULL * 1024ULL);
+                    g.name = wide_to_utf8(desc.Description);
+                    if (desc.VendorId == 0x1002) g.vendor = "AMD";
+                    else if (desc.VendorId == 0x10DE) g.vendor = "NVIDIA";
+                    else if (desc.VendorId == 0x8086) g.vendor = "Intel";
+                    else g.vendor = "Other";
+                    std::string low = g.name;
+                    std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+                    g.is_integrated = (g.vram_mb < 1024) ||
+                        (g.vendor == "Intel" && low.find("arc") == std::string::npos) ||
+                        (low.find("radeon(tm) graphics") != std::string::npos) ||
+                        (low.find("vega") != std::string::npos && g.vram_mb <= 2048);
+                    gpus.push_back(std::move(g));
                 }
             }
             adapter->Release();
         }
         factory->Release();
+    }
+    std::stable_sort(gpus.begin(), gpus.end(), [](const RawGpu& a, const RawGpu& b) {
+        return a.vram_mb > b.vram_mb;
+    });
+    for (size_t i = 0; i < gpus.size(); ++i) {
+        ComputeDevice cd;
+        cd.id = "Vulkan" + std::to_string(i);
+        cd.name = gpus[i].name;
+        cd.vendor = gpus[i].vendor;
+        cd.vram_mb = (gpus[i].vram_mb > 0) ? gpus[i].vram_mb : std::min<uint64_t>(gpus[i].shared_mb, hw.ram_total_mb / 2);
+        cd.is_integrated = gpus[i].is_integrated;
+        cd.is_cpu = false;
+        hw.devices.push_back(std::move(cd));
+    }
+    if (!gpus.empty()) {
+        hw.vram_mb = gpus[0].vram_mb;
+        hw.gpu_name = gpus[0].name;
+        hw.gpu_vendor = gpus[0].vendor;
+    }
+    {
+        ComputeDevice cpu;
+        cpu.id = "CPU";
+        cpu.name = "CPU (" + std::to_string(hw.cpu_cores) + " threads)";
+        cpu.vendor = "CPU";
+        cpu.vram_mb = hw.ram_total_mb;
+        cpu.is_integrated = false;
+        cpu.is_cpu = true;
+        hw.devices.push_back(std::move(cpu));
     }
 
     // Detect AMD Polaris (GCN 4.0: RX 460/470/480/550/560/570/580/590) for verified Vulkan turbo flags

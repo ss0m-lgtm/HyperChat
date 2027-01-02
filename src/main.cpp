@@ -4,6 +4,7 @@
 #include <shellapi.h>
 
 #include "agent_runtime.hpp"
+#include "compare_panel.hpp"
 #include "engine_manager.hpp"
 #include "git_worktree.hpp"
 #include "http_client.hpp"
@@ -38,10 +39,11 @@ static constexpr UINT WM_HC_REVIEW_PROMPT = WM_APP + 13;
 static constexpr UINT WM_HC_TITLE_READY   = WM_APP + 14;
 static constexpr UINT WM_HC_COMPACT_DONE  = WM_APP + 15;
 static constexpr UINT WM_HC_VISION_UPDATE = WM_APP + 16;
+static constexpr UINT WM_HC_COMPARE_UPDATE = WM_APP + 17;
 static constexpr UINT WM_HC_VOICE_TRANSCRIBED = WM_APP + 55;
 static constexpr UINT WM_HC_TTS_STATE     = WM_APP + 56;
 
-enum class MainView { Chat, Vision };
+enum class MainView { Chat, Vision, Compare };
 enum class PopoverKind { None, PlusMenu, ContextInfo, ModelPicker, ReasoningEffort, SearchModal, SkillAutocomplete, WorkspacePicker, ComputerUseMode };
 
 struct HitBox {
@@ -456,6 +458,7 @@ public:
     bool sidebar_visible = true;
     MainView active_view = MainView::Chat;
     VisionStudio vision_studio;
+    ComparePanel compare_panel;
     PopoverKind popover = PopoverKind::None;
     std::string search_modal_query;
     int search_modal_sel = 0;
@@ -486,11 +489,43 @@ public:
     static constexpr UINT_PTR TIMER_ANIM = 1;
     static constexpr UINT_PTR TIMER_IDLE_REAP = 2;
 
+    struct ActiveChatJob {
+        std::string conv_id;
+        std::string slot_id; // "" = Main engine, else PoolSlot.id
+        std::string model_file;
+        std::atomic<bool> running{true};
+        std::atomic<bool> cancel{false};
+    };
+
     std::mutex state_mu;
-    std::atomic<bool> streaming{false};
-    std::atomic<bool> cancel_stream{false};
+    mutable std::mutex jobs_mu;
+    std::unordered_map<std::string, std::shared_ptr<ActiveChatJob>> active_jobs;
+    std::string selected_chat_slot_id; // "" = Main engine, or a ready PoolSlot.id
     std::atomic<bool> engine_loading{false};
     std::atomic<bool> engine_error{false};
+
+    bool is_conv_streaming(const std::string& cid) const {
+        std::lock_guard<std::mutex> lk(jobs_mu);
+        auto it = active_jobs.find(cid);
+        return it != active_jobs.end() && it->second && it->second->running.load();
+    }
+    bool is_active_conv_streaming() {
+        return is_conv_streaming(active_conv().id);
+    }
+    bool any_chat_job_running() const {
+        std::lock_guard<std::mutex> lk(jobs_mu);
+        for (const auto& kv : active_jobs) if (kv.second && kv.second->running.load()) return true;
+        return false;
+    }
+    int active_job_count() const {
+        int n = 0;
+        {
+            std::lock_guard<std::mutex> lk(jobs_mu);
+            for (const auto& kv : active_jobs) if (kv.second && kv.second->running.load()) ++n;
+        }
+        if (compare_panel.running.load()) ++n;
+        return n;
+    }
     float loading_angle = 0.0f;
     std::string engine_status = "Initializing engine...";
     std::string toast_text;
@@ -736,6 +771,7 @@ public:
         if (edit_composer) SendMessageW(edit_composer, WM_SETFONT, (WPARAM)ui_font, TRUE);
         if (edit_search_modal) SendMessageW(edit_search_modal, WM_SETFONT, (WPARAM)ui_font, TRUE);
         if (vision_studio.edits_created) vision_studio.update_font(ui_font);
+        if (compare_panel.controls_created) compare_panel.update_font(ui_font);
     }
 
     void ensure_anim_timer() {
@@ -748,7 +784,7 @@ public:
             float sb_target = sidebar_visible ? 236.0f : 0.0f;
             if (settings.anim_sidebar_pulse && std::abs(sb_target - sidebar_anim_w) > 0.5f) motion = true;
             if (motion) want_ms = 15;
-            else if (settings.anim_sidebar_pulse && (streaming.load() || engine_loading.load())) want_ms = 80; // Low-CPU pulse/spinner (~12 FPS)
+            else if (settings.anim_sidebar_pulse && (any_chat_job_running() || compare_panel.running.load() || engine_loading.load())) want_ms = 80; // Low-CPU pulse/spinner (~12 FPS)
         }
         if (want_ms != anim_timer_ms) {
             if (want_ms > 0) {
@@ -811,7 +847,7 @@ public:
                 sidebar_anim_w += sdiff * sa;
                 full_dirty = true;
             }
-            if (streaming.load()) {
+            if (is_active_conv_streaming()) {
                 pulse_phase += dt * 7.0f;
                 if (!full_dirty) pulse_only = true;
             }
@@ -924,19 +960,43 @@ public:
         }).detach();
     }
 
+    void cancel_conv_generation(const std::string& cid) {
+        std::shared_ptr<ActiveChatJob> job;
+        {
+            std::lock_guard<std::mutex> lk(jobs_mu);
+            auto it = active_jobs.find(cid);
+            if (it != active_jobs.end()) job = it->second;
+        }
+        if (job) {
+            job->cancel.store(true);
+            review_gate.resolve(false);
+            abort_streams_for(job->cancel);
+            show_toast("Stopping...");
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    }
+
     void cancel_active_generation() {
-        cancel_stream.store(true);
+        cancel_conv_generation(active_conv().id);
+    }
+
+    void cancel_all_generations() {
+        std::vector<std::shared_ptr<ActiveChatJob>> snap;
+        {
+            std::lock_guard<std::mutex> lk(jobs_mu);
+            for (auto& kv : active_jobs) if (kv.second) snap.push_back(kv.second);
+        }
+        for (auto& j : snap) j->cancel.store(true);
+        compare_panel.shutdown();
         review_gate.resolve(false);
         abort_all_active_streams();
-        show_toast("Stopping...");
-        InvalidateRect(hwnd, nullptr, FALSE);
     }
 
     void start_new_chat() {
         active_view = MainView::Chat;
         close_swarm_inspector();
         vision_studio.hide_edits();
-        if (streaming.load()) cancel_active_generation();
+        compare_panel.hide_edits();
         Conversation c;
         c.id = make_id();
         c.title = "New chat";
@@ -961,6 +1021,7 @@ public:
                 active_view = MainView::Chat;
                 close_swarm_inspector();
                 vision_studio.hide_edits();
+                compare_panel.hide_edits();
                 msg_layout_cache.clear();
                 active_conv_idx = i;
                 if (std::find(open_tab_ids.begin(), open_tab_ids.end(), id) == open_tab_ids.end()) {
@@ -980,13 +1041,32 @@ public:
         std::error_code ec;
         if (!fs::exists(p, ec) || !fs::is_regular_file(p, ec)) return;
         uint64_t sz = fs::file_size(p, ec);
+        std::string img_mime = guess_image_mime(p);
+        if (!img_mime.empty()) {
+            if (sz > 10ULL * 1024ULL * 1024ULL) {
+                show_toast("Image > 10 MB skipped: " + p.filename().string());
+                return;
+            }
+            Attachment a;
+            a.name = p.filename().string();
+            a.path = wide_to_utf8(p.wstring());
+            a.size_bytes = sz;
+            a.is_image = true;
+            a.mime_type = img_mime;
+            pending_attachments.push_back(std::move(a));
+            std::string mm = LlamaEngineManager::resolve_mmproj_for_model(paths, settings, settings.target_model);
+            show_toast(mm.empty()
+                ? ("Attached image " + p.filename().string() + " (add mmproj for VLM)")
+                : ("Attached image " + p.filename().string() + " [VLM ready]"));
+            return;
+        }
         if (sz > 512ULL * 1024ULL) {
             show_toast("File > 512 KB skipped: " + p.filename().string());
             return;
         }
         Attachment a;
         a.name = p.filename().string();
-        a.path = p.string();
+        a.path = wide_to_utf8(p.wstring());
         a.size_bytes = sz;
         a.content = read_text_file(p);
         pending_attachments.push_back(std::move(a));
@@ -1077,7 +1157,7 @@ public:
     }
 
     void submit_user_message() {
-        if (streaming.load()) {
+        if (is_active_conv_streaming()) {
             cancel_active_generation();
             return;
         }
@@ -1117,17 +1197,44 @@ public:
     }
 
     void start_assistant_generation(const std::string& on_demand_skill_text = "", bool trigger_llm_title = false) {
-        if (streaming.load()) return;
-        cancel_stream.store(false);
-        streaming.store(true);
-
         auto& c = active_conv();
+        if (is_conv_streaming(c.id)) return;
+
+        // Resolve target engine port (Main Engine OR selected Pool Slot!)
+        std::string chosen_slot = selected_chat_slot_id;
+        int target_port = settings.server_port;
+        std::string target_model_file = settings.target_model;
+        std::string model_badge_label;
+        if (!chosen_slot.empty()) {
+            PoolSlot ps;
+            if (engine.get_slot_info(chosen_slot, ps) && ps.status == "ready") {
+                target_port = ps.port;
+                target_model_file = ps.model_file;
+                model_badge_label = ps.label;
+            } else {
+                selected_chat_slot_id.clear();
+                chosen_slot.clear();
+            }
+        }
+        if (model_badge_label.empty()) {
+            auto mi = current_model_info();
+            model_badge_label = mi.family + (mi.size_badge.empty() ? "" : (" " + mi.size_badge));
+        }
+
+        auto job = std::make_shared<ActiveChatJob>();
+        job->conv_id = c.id;
+        job->slot_id = chosen_slot;
+        job->model_file = target_model_file;
+        {
+            std::lock_guard<std::mutex> lk(jobs_mu);
+            active_jobs[c.id] = job;
+        }
+
         ChatMessage am;
         am.id = make_id();
         am.role = "assistant";
         am.timestamp = now_unix();
-        auto mi = current_model_info();
-        am.stats.model = mi.family + (mi.size_badge.empty() ? "" : (" " + mi.size_badge));
+        am.stats.model = model_badge_label;
         am.reasoning_expanded = settings.show_work_in_progress;
         c.messages.push_back(std::move(am));
         size_t assistant_idx = c.messages.size() - 1;
@@ -1136,15 +1243,16 @@ public:
         if (settings.anim_sidebar_pulse) ensure_anim_timer();
         InvalidateRect(hwnd, nullptr, FALSE);
 
-        // Snapshot everything for worker thread
-        Settings s_copy = settings;
+        // Snapshot everything for worker thread (applying any per-model preset!)
+        Settings s_copy = effective_settings_for_model(settings, target_model_file);
         AppPaths p_copy = paths;
         HardwareProfile hw_copy = hw;
         auto models_copy = installed_models;
         std::string conv_sys = c.system_message.empty() ? s_copy.system_message : c.system_message;
         std::vector<ChatMessage> history_snapshot(c.messages.begin(), c.messages.begin() + assistant_idx);
 
-        std::thread([this, conv_id, assistant_idx, s_copy, p_copy, hw_copy, models_copy, conv_sys, history_snapshot, on_demand_skill_text, trigger_llm_title]() mutable {
+        std::thread([this, job, target_port, target_model_file, model_badge_label, conv_id, assistant_idx, s_copy, p_copy, hw_copy, models_copy, conv_sys, history_snapshot, on_demand_skill_text, trigger_llm_title]() mutable {
+            auto& cancel_flag = job->cancel;
             std::string full_sys = conv_sys;
             if (!on_demand_skill_text.empty()) {
                 full_sys += "\n\n[ACTIVE ON-DEMAND SKILL]\n" + on_demand_skill_text;
@@ -1152,7 +1260,7 @@ public:
             full_sys += build_hyper_context_instructions(s_copy.hyper_context);
             full_sys += build_agent_tool_instructions(s_copy, models_copy, &p_copy, false);
 
-            // Build OpenAI message array (with automatic older-turn context pruning when Hyper Context is ON)
+            // Build OpenAI message array (supports multimodal VLM image_url + Hyper Context pruning)
             Json api_msgs = Json::array();
             if (!full_sys.empty()) {
                 Json sm = Json::object(); sm["role"] = "system"; sm["content"] = full_sys;
@@ -1167,17 +1275,22 @@ public:
                 if (is_old_turn && txt.size() > 500) {
                     txt = txt.substr(0, 480) + "\n...[trimmed by Hyper Context]";
                 }
+                std::vector<Attachment> img_atts;
                 if (m.role == "user" && !m.attachments.empty()) {
                     std::ostringstream oss;
                     for (const auto& a : m.attachments) {
-                        std::string ac = (is_old_turn && a.content.size() > 400)
-                            ? (a.content.substr(0, 380) + "\n...[trimmed]") : a.content;
-                        oss << "### Attached file: " << a.name << "\n```\n" << ac << "\n```\n\n";
+                        if (a.is_image) {
+                            img_atts.push_back(a);
+                        } else {
+                            std::string ac = (is_old_turn && a.content.size() > 400)
+                                ? (a.content.substr(0, 380) + "\n...[trimmed]") : a.content;
+                            oss << "### Attached file: " << a.name << "\n```\n" << ac << "\n```\n\n";
+                        }
                     }
                     oss << txt;
                     txt = oss.str();
                 }
-                if (txt.empty() && m.role == "assistant") {
+                if (txt.empty() && img_atts.empty() && m.role == "assistant") {
                     if (!m.tool_calls.empty()) {
                         std::ostringstream toss;
                         toss << "[Completed tool calls: ";
@@ -1193,8 +1306,28 @@ public:
                         continue; // Skip truly empty orphan turns instead of poisoning history with "(no response)"
                     }
                 }
-                if (txt.empty()) txt = "...";
-                jm["content"] = txt;
+                if (!img_atts.empty()) {
+                    Json parts = Json::array();
+                    if (!txt.empty()) {
+                        Json tp = Json::object(); tp["type"] = "text"; tp["text"] = txt;
+                        parts.push_back(std::move(tp));
+                    }
+                    for (const auto& ia : img_atts) {
+                        std::string raw_bytes = read_text_file(fs::path(utf8_to_wide(ia.path)));
+                        if (raw_bytes.empty()) continue;
+                        std::string mime = ia.mime_type.empty() ? "image/png" : ia.mime_type;
+                        Json ip = Json::object();
+                        ip["type"] = "image_url";
+                        Json iu = Json::object();
+                        iu["url"] = "data:" + mime + ";base64," + base64_encode(raw_bytes);
+                        ip["image_url"] = std::move(iu);
+                        parts.push_back(std::move(ip));
+                    }
+                    jm["content"] = std::move(parts);
+                } else {
+                    if (txt.empty()) txt = "...";
+                    jm["content"] = txt;
+                }
                 api_msgs.push_back(std::move(jm));
             }
 
@@ -1206,14 +1339,13 @@ public:
             std::vector<SwarmWorkerResult> acc_swarm;
             std::vector<std::pair<size_t, std::string>> tool_mask_entries;
             MessageStats final_stats;
-            auto mi_local = current_model_info();
-            final_stats.model = mi_local.family + (mi_local.size_badge.empty() ? "" : (" " + mi_local.size_badge));
+            final_stats.model = model_badge_label;
             ULONGLONG t_start = GetTickCount64();
             bool force_no_think_next = false;
             std::string last_finish_reason;
             int eff_ctx = engine.current_active_ctx(p_copy, s_copy, hw_copy);
 
-            for (int turn = 0; turn < max_turns && !cancel_stream.load(); ++turn) {
+            for (int turn = 0; turn < max_turns && !cancel_flag.load(); ++turn) {
                 if (tool_mask_entries.size() >= 2 &&
                     ((s_copy.code_pager_enabled && s_copy.code_pager_auto_mask) || eff_ctx <= 4096)) {
                     for (size_t mi = 0; mi + 1 < tool_mask_entries.size(); ++mi) {
@@ -1235,6 +1367,9 @@ public:
                 payload["top_k"] = s_copy.top_k;
                 payload["min_p"] = s_copy.min_p;
                 payload["repeat_penalty"] = s_copy.repeat_penalty;
+                if (s_copy.presence_penalty != 0.0) payload["presence_penalty"] = s_copy.presence_penalty;
+                if (s_copy.frequency_penalty != 0.0) payload["frequency_penalty"] = s_copy.frequency_penalty;
+                if (s_copy.seed >= 0) payload["seed"] = (double)s_copy.seed;
                 if (s_copy.max_tokens > 0) payload["max_tokens"] = s_copy.max_tokens;
 
                 int rbudget = 2048;
@@ -1258,9 +1393,9 @@ public:
                 int chunks = 0;
 
                 http_stream_sse(
-                    engine.base_url(s_copy.server_port) + "/v1/chat/completions",
+                    engine.base_url(target_port) + "/v1/chat/completions",
                     payload.dump(),
-                    cancel_stream,
+                    cancel_flag,
                     [&](const StreamChunk& sc) {
                         if (!sc.error.empty()) {
                             turn_content += "\n\n**Error:** " + sc.error;
@@ -1321,7 +1456,7 @@ public:
 
                 // Check for <tool_call> blocks (JSON, lenient Windows-path JSON, or Qwen3.5 <function=...> XML!)
                 auto calls = extract_xml_tool_calls(clean_turn_content);
-                if (calls.empty() && !cancel_stream.load()) {
+                if (calls.empty() && !cancel_flag.load()) {
                     // If model stopped right after reasoning with empty visible content AND no parsed tool call,
                     // retry INSIDE the agent loop (with thinking disabled) so any emitted <tool_call> ACTUALLY EXECUTES!
                     if (strip_xml_tool_calls(clean_turn_content).empty() && turn + 1 < max_turns &&
@@ -1336,7 +1471,7 @@ public:
                     }
                     break;
                 }
-                if (cancel_stream.load()) break;
+                if (cancel_flag.load()) break;
 
                 // Append assistant turn to api_msgs and run tools/swarms
                 Json asst_m = Json::object();
@@ -1386,7 +1521,7 @@ public:
 
                 // 1. Run regular tools (Web Search, Fetch URL, Computer Use)
                 for (const auto& tc : regular_calls) {
-                    if (cancel_stream.load()) break;
+                    if (cancel_flag.load()) break;
                     ToolCallEvent ev;
                     ev.id = tc.id; ev.name = tc.name; ev.arguments = tc.raw_args; ev.status = "running";
                     acc_tools.push_back(ev);
@@ -1404,7 +1539,7 @@ public:
 
                     std::string status_out;
                     std::string out = execute_tool_call(
-                        tc, s_copy, p_copy, hw_copy, engine, review_gate, cancel_stream,
+                        tc, s_copy, p_copy, hw_copy, engine, review_gate, cancel_flag,
                         [&]() {
                             std::lock_guard<std::mutex> lk(state_mu);
                             for (auto& conv : conversations) {
@@ -1434,7 +1569,7 @@ public:
                 }
 
                 // 2. Run ALL Swarm sub-agents in parallel batch (with full tools, skills & attributed approval modals!)
-                if (!swarm_batch.empty() && !cancel_stream.load()) {
+                if (!swarm_batch.empty() && !cancel_flag.load()) {
                     std::mutex sw_mu;
                     auto push_swarm_ui = [&]() {
                         std::vector<SwarmWorkerResult> snap;
@@ -1454,7 +1589,7 @@ public:
                         if (hwnd) PostMessageW(hwnd, WM_HC_REVIEW_PROMPT, 0, 0);
                     };
                     auto batch_outs = execute_swarm_batch(
-                        swarm_batch, s_copy, p_copy, hw_copy, models_copy, engine, review_gate, cancel_stream,
+                        swarm_batch, s_copy, p_copy, hw_copy, models_copy, engine, review_gate, cancel_flag,
                         sw_mu, acc_swarm, push_swarm_ui, push_swarm_review);
                     for (size_t bi = 0; bi < batch_outs.size(); ++bi) {
                         tool_results_msg << "<tool_response name=\"spawn_subagent\">\n" << batch_outs[bi] << "\n</tool_response>\n";
@@ -1480,7 +1615,7 @@ public:
 
             // Safety net: if model finished (after tool refusal/error, swarm, OR reasoning-only stop) with empty visible answer,
             // run one clean plain-text non-thinking synthesis pass WITHOUT creating invalid back-to-back user roles!
-            if (strip_xml_tool_calls(acc_content).empty() && !cancel_stream.load()) {
+            if (strip_xml_tool_calls(acc_content).empty() && !cancel_flag.load()) {
                 std::string nudge = (!acc_tools.empty() || !acc_swarm.empty())
                     ? "\n\n[Respond directly in plain text to the user now based on the completed/denied tool or swarm results above. Do NOT output <tool_call> tags and do NOT emit an empty reply.]"
                     : "\n\n[Respond directly in plain text to the user now with your final answer. Do NOT output <tool_call> tags and do NOT emit an empty reply.]";
@@ -1508,9 +1643,9 @@ public:
                 std::string synth_raw;
                 ULONGLONG last_post = 0;
                 http_stream_sse(
-                    engine.base_url(s_copy.server_port) + "/v1/chat/completions",
+                    engine.base_url(target_port) + "/v1/chat/completions",
                     payload.dump(),
-                    cancel_stream,
+                    cancel_flag,
                     [&](const StreamChunk& sc) {
                         if (!sc.error.empty() && synth_raw.empty()) synth_raw += "**Error:** " + sc.error;
                         if (!sc.content_delta.empty()) synth_raw += sc.content_delta;
@@ -1544,12 +1679,12 @@ public:
 
             // Last-resort guarantee: never save an empty blank reply that confuses future turns!
             std::string final_visible = strip_xml_tool_calls(acc_content);
-            if (last_finish_reason == "length" && !cancel_stream.load() &&
+            if (last_finish_reason == "length" && !cancel_flag.load() &&
                 final_visible.find("Reached active context limit") == std::string::npos) {
                 acc_content += "\n\n*(Reached active context limit - click Continue or Compact conversation.)*";
                 final_visible = strip_xml_tool_calls(acc_content);
             }
-            if (final_visible.empty() && !cancel_stream.load()) {
+            if (final_visible.empty() && !cancel_flag.load()) {
                 if (!acc_tools.empty()) {
                     std::ostringstream fb;
                     fb << "Finished running " << acc_tools.size() << (acc_tools.size() == 1 ? " tool:\n" : " tools:\n");
@@ -1597,11 +1732,17 @@ public:
                 }
             }
 
-            streaming.store(false);
-            if (hwnd) PostMessageW(hwnd, WM_HC_STREAM_DONE, 0, 0);
+            bool was_cancelled = cancel_flag.load();
+            job->running.store(false);
+            {
+                std::lock_guard<std::mutex> lk(jobs_mu);
+                auto it = active_jobs.find(conv_id);
+                if (it != active_jobs.end() && it->second == job) active_jobs.erase(it);
+            }
+            if (hwnd) PostMessageW(hwnd, WM_HC_STREAM_DONE, was_cancelled ? 1 : 0, 0);
 
             // Optional LLM title generation (exact feature from Screenshot 9!)
-            if (trigger_llm_title && s_copy.generate_title_with_llm && !cancel_stream.load() && !history_snapshot.empty()) {
+            if (trigger_llm_title && s_copy.generate_title_with_llm && !was_cancelled && !history_snapshot.empty()) {
                 std::string tp = s_copy.title_prompt;
                 auto rep = [](std::string& str, const std::string& from, const std::string& to) {
                     size_t p = str.find(from);
@@ -1620,7 +1761,7 @@ public:
                 Json ckw = Json::object(); ckw["enable_thinking"] = false;
                 req["chat_template_kwargs"] = std::move(ckw);
                 req["reasoning_budget_tokens"] = 0;
-                auto resp = http_request("POST", engine.base_url(s_copy.server_port) + "/v1/chat/completions", req.dump(), 20000);
+                auto resp = http_request("POST", engine.base_url(target_port) + "/v1/chat/completions", req.dump(), 20000);
                 Json rj;
                 if (resp.status == 200 && Json::parse(resp.body, rj)) {
                     const auto& ch = rj.at("choices");
@@ -1648,7 +1789,7 @@ public:
     // "Compact conversation" feature from Screenshot 4!
     void compact_active_conversation() {
         auto& c = active_conv();
-        if (c.messages.size() < 2 || streaming.load()) {
+        if (c.messages.size() < 2 || is_conv_streaming(c.id)) {
             show_toast("Nothing to compact yet.");
             return;
         }
@@ -1793,8 +1934,10 @@ public:
 
     void layout_child_controls(int W, int H) {
         if (!edit_composer) return;
-        if (active_view == MainView::Vision || is_inspecting_swarm()) {
+        if (active_view == MainView::Vision || active_view == MainView::Compare || is_inspecting_swarm()) {
             if (IsWindowVisible(edit_composer)) ShowWindow(edit_composer, SW_HIDE);
+            if (active_view != MainView::Vision) vision_studio.hide_edits();
+            if (active_view != MainView::Compare) compare_panel.hide_edits();
             if (edit_search_modal) {
                 if (popover == PopoverKind::SearchModal) {
                     int mw = std::min(540, W - 80);
@@ -1809,6 +1952,7 @@ public:
             return;
         }
         vision_studio.hide_edits();
+        compare_panel.hide_edits();
         if (!IsWindowVisible(edit_composer)) ShowWindow(edit_composer, SW_SHOW);
         // Composer EDIT sits cleanly inside the rounded composer pill (after '+', 'Aa', and Mic buttons)
         int cx = (int)composer_rect.X + 112;
@@ -1904,23 +2048,29 @@ public:
                     active ? t.accent_blue : t.text_primary, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter);
                 hits.push_back({r, kind, 0, ""});
             };
-            draw_sb_nav(52,  "plus",   "New",       "nav_new");
-            draw_sb_nav(88,  "search", "Search",    "nav_search");
-            draw_sb_nav(124, "vision", "Vision",    "nav_vision", active_view == MainView::Vision);
+            draw_sb_nav(52,  "plus",    "New",       "nav_new");
+            draw_sb_nav(88,  "search",  "Search",    "nav_search");
+            draw_sb_nav(124, "vision",  "Vision",    "nav_vision", active_view == MainView::Vision);
+            {
+                int ps_cnt = (int)engine.list_pool_slots().size();
+                std::string cmp_lbl = (ps_cnt > 0) ? ("Compare (" + std::to_string(ps_cnt) + ")") : "Compare";
+                draw_sb_nav(160, "compare", cmp_lbl, "nav_compare", active_view == MainView::Compare);
+            }
             {
                 int hw_open = hyper_web_open_count().load();
                 std::string hw_lbl = (hw_open > 0) ? ("Hyper Web (" + std::to_string(hw_open) + ")") : "Hyper Web";
-                draw_sb_nav(160, "globe", hw_lbl, "nav_hyperweb", hw_open > 0);
+                draw_sb_nav(196, "globe", hw_lbl, "nav_hyperweb", hw_open > 0);
             }
-            draw_sb_nav(196, "gear",   "Settings",  "nav_settings");
+            draw_sb_nav(232, "gear",    "Settings",  "nav_settings");
 
-            draw_text_utf8(g, "Recent conversations", fSmall, RectF(18, 244, sbW - 30, 18), t.text_secondary);
+            draw_text_utf8(g, "Recent conversations", fSmall, RectF(18, 276, sbW - 30, 18), t.text_secondary);
 
             // Recent conversations list
-            float cy = 268.0f;
+            float cy = 300.0f;
             float maxY = (float)H - 66.0f;
             for (int i = 0; i < (int)conversations.size() && cy + 32 < maxY; ++i) {
-                bool is_act = (i == active_conv_idx);
+                bool is_act = (i == active_conv_idx && active_view == MainView::Chat);
+                bool is_run = is_conv_streaming(conversations[i].id);
                 RectF rr(10, cy, sbW - 20, 32);
                 if (is_act) {
                     fill_surface_rect(g, rr.X, rr.Y, rr.Width, rr.Height, 8, t.bg_surface_active, t);
@@ -1928,8 +2078,14 @@ public:
                 } else if (is_hovered("select_conv", i)) {
                     fill_surface_rect(g, rr.X, rr.Y, rr.Width, rr.Height, 8, t.bg_surface_hover, t);
                 }
+                float txt_x = rr.X + 10.0f;
+                if (is_run) {
+                    SolidBrush rb(t.accent_green);
+                    g.FillEllipse(&rb, rr.X + 8.0f, rr.Y + 12.0f, 7.0f, 7.0f);
+                    txt_x += 12.0f;
+                }
                 draw_text_utf8(g, conversations[i].title, is_act ? fReg : fSmall,
-                    RectF(rr.X + 10, rr.Y, rr.Width - 34, rr.Height),
+                    RectF(txt_x, rr.Y, (rr.X + rr.Width - 26.0f) - txt_x, rr.Height),
                     is_act ? t.text_primary : t.text_secondary,
                     Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter, true);
                 hits.push_back({RectF(rr.X, rr.Y, rr.Width - 26, rr.Height), "select_conv", i, conversations[i].id});
@@ -1973,6 +2129,13 @@ public:
             } else {
                 draw_text_utf8(g, cached_is_git ? (std::to_string(cached_worktrees.size()) + " worktree" + (cached_worktrees.size() == 1 ? "" : "s")) : "",
                     fMicro, RectF(14, (float)H - 25, sbW - 28, 18), t.text_muted, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter);
+            }
+            int jcnt = active_job_count();
+            if (jcnt > 0) {
+                RectF rJobs(sbW - 92.0f, (float)H - 25.0f, 80.0f, 18.0f);
+                draw_text_utf8(g, "● " + std::to_string(jcnt) + (jcnt == 1 ? " job" : " jobs"), fMicro, rJobs, t.accent_blue,
+                    Gdiplus::StringAlignmentFar, Gdiplus::StringAlignmentCenter);
+                hits.push_back({rJobs, "cycle_running_job", 0, ""});
             }
             g.ResetClip();
         } else {
@@ -2021,6 +2184,26 @@ public:
             return;
         }
         vision_studio.hide_edits();
+
+        if (active_view == MainView::Compare) {
+            if (!compare_panel.controls_created) {
+                compare_panel.init_controls(hwnd, WM_HC_COMPARE_UPDATE, ui_font, installed_models, hw);
+                compare_panel.on_toast = [this](const std::string& m) { show_toast(m); };
+                compare_panel.on_copy = [this](const std::string& txt) { set_clipboard_utf8(hwnd, txt); };
+            }
+            compare_panel.paint(g, mainX, mainW, topY, (float)H, t, settings, hw, installed_models, engine, fs);
+            if (!toast_text.empty() && GetTickCount64() < toast_until) {
+                float tw = std::min(420.0f, measure_text_width(g, toast_text, fSmall) + 28.0f);
+                RectF tr((W - tw) * 0.5f, 16, tw, 30);
+                fill_round_rect(g, tr.X, tr.Y, tr.Width, tr.Height, 15, t.bg_surface_active);
+                stroke_round_rect(g, tr.X, tr.Y, tr.Width, tr.Height, 15, t.accent_blue);
+                draw_text_utf8(g, toast_text, fSmall, tr, t.text_primary, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+            }
+            blit_dirty();
+            layout_child_controls(W, H);
+            return;
+        }
+        compare_panel.hide_edits();
 
         // Optional Conversation Tabs bar (Screenshot 8 toggle!)
         if (settings.conversation_tabs && !open_tab_ids.empty()) {
@@ -2089,7 +2272,7 @@ public:
                     std::snprintf(meta_b, sizeof(meta_b), "%s", sw_cur.status.c_str());
                 float mw = std::min(196.0f, measure_text_width(g, meta_b, fSmall) + 20.0f);
                 float right_edge = mainX + mainW - 14.0f;
-                if (streaming.load()) {
+                if (is_active_conv_streaming()) {
                     RectF rStopSw(right_edge - 76.0f, topY + 10.0f, 76.0f, 28.0f);
                     fill_surface_rect(g, rStopSw.X, rStopSw.Y, rStopSw.Width, rStopSw.Height, 7, t.accent_red, t);
                     draw_text_utf8(g, "■ Stop", fBold, rStopSw, Color(255, 255, 255, 255),
@@ -2339,7 +2522,7 @@ public:
             const int fs_i = (int)std::round(fs * 100.0f);
             for (int mi = 0; mi < (int)conv.messages.size(); ++mi) {
                 const auto& m = conv.messages[mi];
-                bool is_stream_last = (streaming.load() && mi == (int)conv.messages.size() - 1);
+                bool is_stream_last = (is_conv_streaming(conv.id) && mi == (int)conv.messages.size() - 1);
                 uint64_t hk = 14695981039346656037ULL;
                 hk = fnv1a_str(hk, m.id);
                 hk = fnv1a_str(hk, m.content);
@@ -2821,11 +3004,12 @@ public:
         float rx = composer_rect.X + composer_rect.Width - 10.0f;
 
         // Send / Stop circle button
+        bool cur_streaming = is_active_conv_streaming();
         btn_send_rect = RectF(rx - 32.0f, btnRowY, 32.0f, 32.0f);
         fill_surface_rect(g, btn_send_rect.X, btn_send_rect.Y, btn_send_rect.Width, btn_send_rect.Height, 16,
-            streaming.load() ? t.accent_red : (is_hovered("btn_send", 0) ? t.accent_blue : t.send_btn_bg), t);
-        draw_text_utf8(g, streaming.load() ? "■" : "↑", fBold, btn_send_rect,
-            (streaming.load() || is_hovered("btn_send", 0)) ? Color(255, 255, 255, 255) : t.send_btn_fg,
+            cur_streaming ? t.accent_red : (is_hovered("btn_send", 0) ? t.accent_blue : t.send_btn_bg), t);
+        draw_text_utf8(g, cur_streaming ? "■" : "↑", fBold, btn_send_rect,
+            (cur_streaming || is_hovered("btn_send", 0)) ? Color(255, 255, 255, 255) : t.send_btn_fg,
             Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
         hits.push_back({btn_send_rect, "btn_send", 0, ""});
         rx -= 40.0f;
@@ -2866,6 +3050,35 @@ public:
         }
         hits.push_back({btn_model_rect, "btn_model", 0, ""});
         rx -= (totalMW + 6.0f);
+
+        // Pool Slot routing pill (ONLY shown when >=1 Multi-Device Pool Slot is active!)
+        {
+            auto pslots = engine.list_pool_slots();
+            std::vector<PoolSlot> ready_slots;
+            for (const auto& sl : pslots) if (sl.status == "ready") ready_slots.push_back(sl);
+            if (!ready_slots.empty()) {
+                std::string slbl = "Slot: Main";
+                bool using_pool = false;
+                for (const auto& sl : ready_slots) {
+                    if (sl.id == selected_chat_slot_id) {
+                        slbl = sl.device_id + " :" + std::to_string(sl.port);
+                        using_pool = true;
+                        break;
+                    }
+                }
+                if (!using_pool && !selected_chat_slot_id.empty()) selected_chat_slot_id.clear();
+                slbl += " ▾";
+                float slw = measure_text_width(g, slbl, fMicro) + 16.0f;
+                RectF rSl(rx - slw, btnRowY + 4.0f, slw, 24.0f);
+                fill_stroke_surface_rect(g, rSl.X, rSl.Y, rSl.Width, rSl.Height, 6,
+                    using_pool ? t.bg_surface_active : t.bg_surface,
+                    using_pool ? t.accent_green : t.border, t);
+                draw_text_utf8(g, slbl, fMicro, rSl, using_pool ? t.accent_green : t.text_secondary,
+                    Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter, true);
+                hits.push_back({rSl, "cycle_chat_slot", 0, ""});
+                rx -= (slw + 6.0f);
+            }
+        }
 
         // Model Loading / Error indicator right next to the Model Picker (visible online AND offline!)
         if (engine_loading.load()) {
@@ -2911,7 +3124,7 @@ public:
         }
 
             // Optional animated streaming pulse indicator (zero cost when OFF!)
-            if (streaming.load() && settings.anim_sidebar_pulse) {
+            if (cur_streaming && settings.anim_sidebar_pulse) {
                 float alpha_f = 0.35f + 0.65f * (0.5f + 0.5f * std::sin(pulse_phase));
                 Color pc((BYTE)(alpha_f * 255.0f), t.accent_blue.GetR(), t.accent_blue.GetG(), t.accent_blue.GetB());
                 SolidBrush pb(pc);
@@ -3303,6 +3516,58 @@ public:
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return;
             }
+            if (h.kind == "nav_compare") {
+                popover = PopoverKind::None;
+                vision_studio.hide_edits();
+                active_view = (active_view == MainView::Compare) ? MainView::Chat : MainView::Compare;
+                if (active_view == MainView::Compare) {
+                    refresh_models();
+                    if (!compare_panel.controls_created) {
+                        compare_panel.init_controls(hwnd, WM_HC_COMPARE_UPDATE, ui_font, installed_models, hw);
+                        compare_panel.on_toast = [this](const std::string& m) { show_toast(m); };
+                        compare_panel.on_copy = [this](const std::string& txt) { set_clipboard_utf8(hwnd, txt); };
+                    }
+                } else {
+                    compare_panel.hide_edits();
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            if (h.kind == "cycle_running_job") {
+                std::vector<std::string> rcids;
+                {
+                    std::lock_guard<std::mutex> lk(jobs_mu);
+                    for (const auto& kv : active_jobs) if (kv.second && kv.second->running.load()) rcids.push_back(kv.first);
+                }
+                if (!rcids.empty()) {
+                    std::string cur = active_conv().id;
+                    std::string pick = rcids[0];
+                    for (size_t k = 0; k < rcids.size(); ++k) {
+                        if (rcids[k] == cur) { pick = rcids[(k + 1) % rcids.size()]; break; }
+                    }
+                    select_conversation_by_id(pick);
+                } else if (compare_panel.running.load()) {
+                    active_view = MainView::Compare;
+                    vision_studio.hide_edits();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                return;
+            }
+            if (h.kind == "cycle_chat_slot") {
+                auto pslots = engine.list_pool_slots();
+                std::vector<std::string> opts = {""};
+                for (const auto& sl : pslots) if (sl.status == "ready") opts.push_back(sl.id);
+                size_t cur = 0;
+                for (size_t k = 0; k < opts.size(); ++k) if (opts[k] == selected_chat_slot_id) { cur = k; break; }
+                selected_chat_slot_id = opts[(cur + 1) % opts.size()];
+                if (selected_chat_slot_id.empty()) show_toast("Chat routed to Main Engine");
+                else {
+                    PoolSlot ps;
+                    if (engine.get_slot_info(selected_chat_slot_id, ps)) show_toast("Chat routed to " + ps.label);
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
             if (h.kind == "nav_hyperweb") {
                 popover = PopoverKind::None;
                 if (!open_hyper_web_url(hwnd, paths, theme, "", "Hyper Web")) {
@@ -3475,7 +3740,7 @@ public:
                 return;
             }
             if (h.kind == "stop_generation") {
-                if (streaming.load()) cancel_active_generation();
+                if (is_active_conv_streaming()) cancel_active_generation();
                 return;
             }
             if (h.kind == "toggle_swarm_reason") {
@@ -3489,7 +3754,7 @@ public:
             if (h.kind == "toggle_auto_ctx") {
                 settings.auto_ctx_window = !settings.auto_ctx_window;
                 save_settings(paths, settings);
-                if (!settings.target_model.empty() && !streaming.load()) {
+                if (!settings.target_model.empty() && !any_chat_job_running()) {
                     show_toast(settings.auto_ctx_window ? "Auto Context ON - reloading engine..." : "Auto Context OFF - reloading at full ctx...");
                     boot_engine_async(true);
                 } else {
@@ -3692,6 +3957,10 @@ public:
         }
         if (active_view == MainView::Vision) {
             vision_studio.handle_click(mx, my, settings, paths, hw, theme);
+        } else if (active_view == MainView::Compare) {
+            if (compare_panel.handle_click(mx, my, engine, paths, settings, hw, installed_models)) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
         }
     }
 };
@@ -3741,7 +4010,7 @@ inline LRESULT CALLBACK ComposerEditSubclass(HWND hwnd, UINT msg, WPARAM wp, LPA
             }
             if (wp == VK_ESCAPE) {
                 if (g_app->popover != PopoverKind::None) { g_app->popover = PopoverKind::None; InvalidateRect(g_app->hwnd, nullptr, FALSE); return 0; }
-                if (g_app->streaming.load()) { g_app->cancel_active_generation(); return 0; }
+                if (g_app->is_active_conv_streaming()) { g_app->cancel_active_generation(); return 0; }
             }
             if (ctrl && wp == 'N') { g_app->start_new_chat(); return 0; }
             if (ctrl && shift && wp == 'B') { g_app->toggle_sidebar(); return 0; }
@@ -3897,7 +4166,7 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (g_app && wp == HyperChatApp::TIMER_IDLE_REAP) {
-            if (!g_app->streaming.load()) g_app->engine.reap_idle_worker(120);
+            if (!g_app->any_chat_job_running()) g_app->engine.reap_idle_worker(120);
             return 0;
         }
         break;
@@ -3943,13 +4212,18 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_KEYDOWN:
         if (g_app && wp == VK_ESCAPE) {
+            if (g_app->active_view == MainView::Compare && g_app->compare_panel.has_open_dropdown()) {
+                g_app->compare_panel.close_dropdown();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (g_app->is_inspecting_swarm()) {
                 g_app->close_swarm_inspector();
                 InvalidateRect(hwnd, nullptr, FALSE);
                 if (g_app->edit_composer) SetFocus(g_app->edit_composer);
                 return 0;
             }
-            if (g_app->streaming.load()) {
+            if (g_app->is_active_conv_streaming()) {
                 g_app->cancel_active_generation();
                 return 0;
             }
@@ -3963,6 +4237,14 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 ScreenToClient(hwnd, &pt);
                 float sbW = g_app->sidebar_visible ? 236.0f : 0.0f;
                 g_app->vision_studio.handle_wheel(pt.x, pt.y, delta, sbW);
+                return 0;
+            }
+            if (g_app->active_view == MainView::Compare) {
+                POINT pt{(short)LOWORD(lp), (short)HIWORD(lp)};
+                ScreenToClient(hwnd, &pt);
+                if (g_app->compare_panel.handle_wheel(pt.x, pt.y, delta)) {
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
                 return 0;
             }
             if (g_app->is_inspecting_swarm()) {
@@ -4011,7 +4293,8 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_HC_STREAM_DONE:
         if (g_app) {
-            if (g_app->settings.voice_tts_enabled && !g_app->cancel_stream.load()) {
+            bool was_cancelled = (wp != 0);
+            if (g_app->settings.voice_tts_enabled && !was_cancelled) {
                 auto& cv = g_app->active_conv();
                 if (!cv.messages.empty() && cv.messages.back().role == "assistant") {
                     const auto& lm = cv.messages.back();
@@ -4021,7 +4304,7 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     });
                 }
             }
-            if (g_app->cancel_stream.load() && g_app->engine.needs_lead_restore(g_app->settings)) {
+            if (was_cancelled && !g_app->any_chat_job_running() && g_app->engine.needs_lead_restore(g_app->settings)) {
                 g_app->boot_engine_async(true);
             }
             if (g_app->settings.is_hyper_mode()) trim_app_memory();
@@ -4067,12 +4350,19 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_HC_VISION_UPDATE:
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    case WM_HC_COMPARE_UPDATE:
+        if (g_app) {
+            if (wp == 2 && g_app->active_view == MainView::Compare) {
+                g_app->compare_panel.start_compare(g_app->engine, g_app->paths, g_app->settings, g_app->hw, g_app->installed_models);
+            }
+            g_app->ensure_anim_timer();
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
     case WM_DESTROY:
         KillTimer(hwnd, HyperChatApp::TIMER_IDLE_REAP);
         if (g_app) {
-            g_app->cancel_stream.store(true);
-            g_app->review_gate.resolve(false);
-            abort_all_active_streams();
+            g_app->cancel_all_generations();
             g_app->voice_recorder.abort();
             g_app->tts_player.stop();
             g_app->vision_studio.shutdown();

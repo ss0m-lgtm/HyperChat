@@ -418,6 +418,9 @@ inline void draw_icon(Graphics& g, const std::string& name, float x, float y, fl
         g.DrawLine(&p, x + s * 0.16f, y + s * 0.18f, x + s * 0.84f, y + s * 0.84f);
         SolidBrush db(col);
         g.FillEllipse(&db, x + s * 0.44f, y + s * 0.70f, s * 0.12f, s * 0.12f);
+    } else if (name == "compare") {
+        g.DrawRectangle(&p, x + s * 0.12f, y + s * 0.18f, s * 0.32f, s * 0.64f);
+        g.DrawRectangle(&p, x + s * 0.56f, y + s * 0.18f, s * 0.32f, s * 0.64f);
     }
 }
 

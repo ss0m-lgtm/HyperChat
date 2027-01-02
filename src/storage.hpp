@@ -11,6 +11,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace hc {
@@ -22,6 +23,8 @@ struct Attachment {
     std::string path;
     std::string content;
     uint64_t size_bytes = 0;
+    bool is_image = false;
+    std::string mime_type;
 };
 
 struct ToolCallEvent {
@@ -107,7 +110,29 @@ struct ModelInfo {
     bool has_reasoning = true;
     bool has_tools = true;
     bool has_vision = false;
+    bool has_mmproj = false;
+    std::string mmproj_file;
     int fit_level = 0;      // 0=Fast, 1=Tight, 2=Too Big
+};
+
+struct ModelPreset {
+    int ctx_size = 0;              // 0 = inherit global
+    int gpu_layers = -1;           // -1 = inherit global
+    std::string device_id;         // "" = inherit global ("Vulkan0" | "Vulkan1" | "all" | "CPU")
+    std::string engine_backend;    // "" = inherit global ("llama" | "auto" | "hyper")
+    std::string mmproj_file;       // "" = auto-detect in models_dir
+    double temperature = -1.0;     // <0 = inherit global
+    int top_k = -1;                // <0 = inherit global
+    double top_p = -1.0;           // <0 = inherit global
+    double min_p = -1.0;           // <0 = inherit global
+    double repeat_penalty = -1.0;  // <0 = inherit global
+    std::string extra_args;
+
+    bool is_empty() const {
+        return ctx_size <= 0 && gpu_layers < 0 && device_id.empty() && engine_backend.empty() &&
+               mmproj_file.empty() && temperature < 0.0 && top_k < 0 && top_p < 0.0 &&
+               min_p < 0.0 && repeat_penalty < 0.0 && extra_args.empty();
+    }
 };
 
 struct Settings {
@@ -183,6 +208,8 @@ struct Settings {
     std::string hyper_engine_path;          // Optional explicit path override (blank = auto-discover)
     std::string engine_backend = "llama";   // llama | auto (HyperEngine + fallback) | hyper (force)
     std::string offload_device = "vulkan"; // vulkan | hybrid | cpu
+    std::string preferred_device = "auto"; // auto | Vulkan0 | Vulkan1 | all | CPU
+    std::string split_mode = "layer";      // layer | row | none
     int gpu_layers = 99;                   // -ngl (0 = all CPU/RAM, 99 = all GPU)
     bool kv_offload_gpu = true;            // true = -kvo (VRAM), false = -nkvo (System RAM)
     bool op_offload_gpu = true;            // true = --op-offload, false = --no-op-offload
@@ -246,9 +273,13 @@ struct Settings {
     int top_k = 40;
     double min_p = 0.05;
     double repeat_penalty = 1.05;
+    double presence_penalty = 0.0;
+    double frequency_penalty = 0.0;
+    int64_t seed = -1; // -1 = random
     int max_tokens = -1; // -1 = unlimited (full remaining context window)
     int server_port = 8080;
     std::string extra_server_args;
+    std::unordered_map<std::string, ModelPreset> model_presets;
 
     // Vision Studio (Image & Video generation via stable-diffusion.cpp)
     std::string vision_sd_cli_path;
@@ -341,6 +372,124 @@ inline bool write_text_file(const fs::path& p, const std::string& content) {
     if (!ofs) return false;
     ofs.write(content.data(), (std::streamsize)content.size());
     return ofs.good();
+}
+
+inline std::string base64_encode(const std::string& raw) {
+    static const char* kTbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((raw.size() + 2) / 3) * 4);
+    size_t i = 0;
+    while (i + 3 <= raw.size()) {
+        uint32_t v = ((uint8_t)raw[i] << 16) | ((uint8_t)raw[i + 1] << 8) | (uint8_t)raw[i + 2];
+        out.push_back(kTbl[(v >> 18) & 63]);
+        out.push_back(kTbl[(v >> 12) & 63]);
+        out.push_back(kTbl[(v >> 6) & 63]);
+        out.push_back(kTbl[v & 63]);
+        i += 3;
+    }
+    if (i < raw.size()) {
+        uint32_t v = ((uint8_t)raw[i] << 16);
+        if (i + 1 < raw.size()) v |= ((uint8_t)raw[i + 1] << 8);
+        out.push_back(kTbl[(v >> 18) & 63]);
+        out.push_back(kTbl[(v >> 12) & 63]);
+        out.push_back((i + 1 < raw.size()) ? kTbl[(v >> 6) & 63] : '=');
+        out.push_back('=');
+    }
+    return out;
+}
+
+inline std::string guess_image_mime(const fs::path& p) {
+    std::string ext = p.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    if (ext == ".png") return "image/png";
+    if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
+    if (ext == ".webp") return "image/webp";
+    if (ext == ".gif") return "image/gif";
+    if (ext == ".bmp") return "image/bmp";
+    return {};
+}
+
+inline std::string find_matching_mmproj(const fs::path& models_dir, const std::string& model_file, const std::string& explicit_mmproj = "") {
+    std::error_code ec;
+    if (!explicit_mmproj.empty()) {
+        fs::path ep(utf8_to_wide(explicit_mmproj));
+        if (fs::exists(ep, ec)) return explicit_mmproj;
+        fs::path mp = models_dir / ep;
+        if (fs::exists(mp, ec)) return mp.filename().string();
+    }
+    if (model_file.empty() || !fs::exists(models_dir, ec)) return {};
+
+    std::vector<std::string> mmprojs;
+    for (const auto& entry : fs::directory_iterator(models_dir, ec)) {
+        if (!entry.is_regular_file() || entry.path().extension() != ".gguf") continue;
+        std::string fn = entry.path().filename().string();
+        std::string low = fn;
+        std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        if (low.find("mmproj") != std::string::npos) mmprojs.push_back(fn);
+    }
+    if (mmprojs.empty()) return {};
+
+    auto tokenize = [](const std::string& s) {
+        std::vector<std::string> toks;
+        std::string cur;
+        for (unsigned char c : s) {
+            if (std::isalnum(c)) cur.push_back((char)std::tolower(c));
+            else if (!cur.empty()) { toks.push_back(cur); cur.clear(); }
+        }
+        if (!cur.empty()) toks.push_back(cur);
+        return toks;
+    };
+    auto mtoks = tokenize(model_file);
+    std::string mlow = model_file;
+    std::transform(mlow.begin(), mlow.end(), mlow.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    bool looks_vlm = (mlow.find("vl") != std::string::npos || mlow.find("vision") != std::string::npos ||
+                      mlow.find("gemma4") != std::string::npos || mlow.find("gemma-4") != std::string::npos ||
+                      mlow.find("llava") != std::string::npos || mlow.find("minicpm") != std::string::npos ||
+                      mlow.find("qwen2.5-vl") != std::string::npos || mlow.find("qwen3-vl") != std::string::npos ||
+                      mlow.find("qwen3.5") != std::string::npos);
+
+    std::string best;
+    int best_score = 0;
+    for (const auto& cand : mmprojs) {
+        auto ctoks = tokenize(cand);
+        int score = 0;
+        for (const auto& t : ctoks) {
+            if (t == "mmproj" || t == "gguf" || t == "f16" || t == "bf16" || t == "q8" || t == "f32" || t.size() < 2) continue;
+            if (std::find(mtoks.begin(), mtoks.end(), t) != mtoks.end()) score += (t.size() >= 4 ? 3 : 2);
+        }
+        if (score > best_score) { best_score = score; best = cand; }
+    }
+    if (best_score >= 2) return best;
+    if (mmprojs.size() == 1 && looks_vlm) return mmprojs[0];
+    return {};
+}
+
+inline Settings effective_settings_for_model(const Settings& base, const std::string& model_file) {
+    Settings eff = base;
+    if (model_file.empty()) return eff;
+    auto it = base.model_presets.find(model_file);
+    if (it == base.model_presets.end()) return eff;
+    const auto& pr = it->second;
+    if (pr.ctx_size > 0) eff.ctx_size = pr.ctx_size;
+    if (pr.gpu_layers >= 0) eff.gpu_layers = pr.gpu_layers;
+    if (!pr.device_id.empty()) {
+        eff.preferred_device = pr.device_id;
+        if (pr.device_id == "CPU") { eff.offload_device = "cpu"; eff.gpu_layers = 0; }
+        else if (eff.offload_device == "cpu") { eff.offload_device = "vulkan"; }
+    }
+    if (!pr.engine_backend.empty()) {
+        eff.engine_backend = pr.engine_backend;
+        if (pr.engine_backend != "llama") eff.hyper_engine_experimental = true;
+    }
+    if (pr.temperature >= 0.0) eff.temperature = pr.temperature;
+    if (pr.top_k >= 0) eff.top_k = pr.top_k;
+    if (pr.top_p >= 0.0) eff.top_p = pr.top_p;
+    if (pr.min_p >= 0.0) eff.min_p = pr.min_p;
+    if (pr.repeat_penalty >= 0.0) eff.repeat_penalty = pr.repeat_penalty;
+    if (!pr.extra_args.empty()) {
+        eff.extra_server_args = eff.extra_server_args.empty() ? pr.extra_args : (eff.extra_server_args + " " + pr.extra_args);
+    }
+    return eff;
 }
 
 struct AppPaths {
@@ -606,7 +755,11 @@ inline std::vector<ModelInfo> scan_models(const fs::path& models_dir, const Hard
             std::string low = entry.path().filename().string();
             std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return (char)std::tolower(c); });
             if (low.find("mmproj") != std::string::npos || low.find("dflash") != std::string::npos) continue;
-            out.push_back(parse_model_info(entry.path(), hw));
+            auto mi = parse_model_info(entry.path(), hw);
+            mi.mmproj_file = find_matching_mmproj(models_dir, mi.filename);
+            mi.has_mmproj = !mi.mmproj_file.empty();
+            if (mi.has_mmproj) mi.has_vision = true;
+            out.push_back(std::move(mi));
         }
     }
     std::sort(out.begin(), out.end(), [](const ModelInfo& a, const ModelInfo& b) {
@@ -676,6 +829,8 @@ inline Settings load_settings(const AppPaths& paths, const HardwareProfile& hw) 
         s.hyper_engine_path = j.at("hyper_engine_path").as_str(s.hyper_engine_path);
         s.engine_backend = j.at("engine_backend").as_str(s.engine_backend);
         s.offload_device = j.at("offload_device").as_str(s.offload_device);
+        s.preferred_device = j.at("preferred_device").as_str(s.preferred_device);
+        s.split_mode = j.at("split_mode").as_str(s.split_mode);
         s.gpu_layers = std::max(0, std::min(999, j.at("gpu_layers").as_int(s.gpu_layers)));
         s.kv_offload_gpu = j.at("kv_offload_gpu").as_bool(s.kv_offload_gpu);
         s.op_offload_gpu = j.at("op_offload_gpu").as_bool(s.op_offload_gpu);
@@ -751,9 +906,30 @@ inline Settings load_settings(const AppPaths& paths, const HardwareProfile& hw) 
         s.top_k = j.at("top_k").as_int(s.top_k);
         s.min_p = j.at("min_p").as_double(s.min_p);
         s.repeat_penalty = j.at("repeat_penalty").as_double(s.repeat_penalty);
+        s.presence_penalty = std::clamp(j.at("presence_penalty").as_double(s.presence_penalty), -2.0, 2.0);
+        s.frequency_penalty = std::clamp(j.at("frequency_penalty").as_double(s.frequency_penalty), -2.0, 2.0);
+        if (j.at("seed").is_number()) s.seed = (int64_t)j.at("seed").nval;
         s.max_tokens = j.at("max_tokens").as_int(s.max_tokens);
         s.server_port = j.at("server_port").as_int(s.server_port);
         s.extra_server_args = j.at("extra_server_args").as_str(s.extra_server_args);
+        if (j.at("model_presets").is_object()) {
+            for (const auto& kv : j.at("model_presets").oval) {
+                if (!kv.second.is_object()) continue;
+                ModelPreset mp;
+                mp.ctx_size = std::clamp(kv.second.at("ctx_size").as_int(0), 0, 131072);
+                mp.gpu_layers = std::clamp(kv.second.at("gpu_layers").as_int(-1), -1, 999);
+                mp.device_id = kv.second.at("device_id").as_str();
+                mp.engine_backend = kv.second.at("engine_backend").as_str();
+                mp.mmproj_file = kv.second.at("mmproj_file").as_str();
+                mp.temperature = kv.second.at("temperature").as_double(-1.0);
+                mp.top_k = kv.second.at("top_k").as_int(-1);
+                mp.top_p = kv.second.at("top_p").as_double(-1.0);
+                mp.min_p = kv.second.at("min_p").as_double(-1.0);
+                mp.repeat_penalty = kv.second.at("repeat_penalty").as_double(-1.0);
+                mp.extra_args = kv.second.at("extra_args").as_str();
+                if (!mp.is_empty()) s.model_presets[kv.first] = std::move(mp);
+            }
+        }
 
         s.vision_sd_cli_path = j.at("vision_sd_cli_path").as_str(s.vision_sd_cli_path);
         s.vision_extra_models_dir = j.at("vision_extra_models_dir").as_str(s.vision_extra_models_dir);
@@ -839,6 +1015,8 @@ inline void save_settings(const AppPaths& paths, const Settings& s) {
     j["hyper_engine_path"] = s.hyper_engine_path;
     j["engine_backend"] = s.engine_backend;
     j["offload_device"] = s.offload_device;
+    j["preferred_device"] = s.preferred_device;
+    j["split_mode"] = s.split_mode;
     j["gpu_layers"] = s.gpu_layers;
     j["kv_offload_gpu"] = s.kv_offload_gpu;
     j["op_offload_gpu"] = s.op_offload_gpu;
@@ -904,9 +1082,32 @@ inline void save_settings(const AppPaths& paths, const Settings& s) {
     j["top_k"] = s.top_k;
     j["min_p"] = s.min_p;
     j["repeat_penalty"] = s.repeat_penalty;
+    j["presence_penalty"] = s.presence_penalty;
+    j["frequency_penalty"] = s.frequency_penalty;
+    j["seed"] = (double)s.seed;
     j["max_tokens"] = s.max_tokens;
     j["server_port"] = s.server_port;
     j["extra_server_args"] = s.extra_server_args;
+    {
+        Json mpj = Json::object();
+        for (const auto& kv : s.model_presets) {
+            if (kv.second.is_empty()) continue;
+            Json o = Json::object();
+            o["ctx_size"] = kv.second.ctx_size;
+            o["gpu_layers"] = kv.second.gpu_layers;
+            o["device_id"] = kv.second.device_id;
+            o["engine_backend"] = kv.second.engine_backend;
+            o["mmproj_file"] = kv.second.mmproj_file;
+            o["temperature"] = kv.second.temperature;
+            o["top_k"] = kv.second.top_k;
+            o["top_p"] = kv.second.top_p;
+            o["min_p"] = kv.second.min_p;
+            o["repeat_penalty"] = kv.second.repeat_penalty;
+            o["extra_args"] = kv.second.extra_args;
+            mpj[kv.first] = std::move(o);
+        }
+        j["model_presets"] = std::move(mpj);
+    }
     j["vision_sd_cli_path"] = s.vision_sd_cli_path;
     j["vision_extra_models_dir"] = s.vision_extra_models_dir;
     j["vision_mode"] = s.vision_mode;
@@ -969,6 +1170,7 @@ inline Json conversation_to_json(const Conversation& c) {
         for (const auto& a : m.attachments) {
             Json aj = Json::object();
             aj["name"] = a.name; aj["path"] = a.path; aj["content"] = a.content; aj["size_bytes"] = (int64_t)a.size_bytes;
+            if (a.is_image) { aj["is_image"] = true; aj["mime_type"] = a.mime_type; }
             atts.push_back(std::move(aj));
         }
         mj["attachments"] = std::move(atts);
@@ -1031,6 +1233,8 @@ inline bool json_to_conversation(const Json& j, Conversation& c) {
                     Attachment a;
                     a.name = aj.at("name").as_str(); a.path = aj.at("path").as_str();
                     a.content = aj.at("content").as_str(); a.size_bytes = (uint64_t)aj.at("size_bytes").as_i64(0);
+                    a.is_image = aj.at("is_image").as_bool(false);
+                    a.mime_type = aj.at("mime_type").as_str();
                     m.attachments.push_back(std::move(a));
                 }
             }

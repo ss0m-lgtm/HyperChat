@@ -28,6 +28,22 @@ struct HfGgufFile {
     int fit_level = 0; // 0=Fast, 1=Tight, 2=Too Big
 };
 
+struct PoolSlot {
+    std::string id;
+    std::string label;
+    std::string model_file;
+    std::string device_id;      // "Vulkan0" | "Vulkan1" | "all" | "CPU"
+    std::string backend;        // "llama" | "hyper"
+    int port = 0;
+    int ctx_size = 4096;
+    int gpu_layers = 99;
+    bool has_mmproj = false;
+    std::string status = "stopped"; // loading | ready | error | stopped
+    std::string status_note;
+    double est_vram_mb = 0.0;
+    double est_ram_mb = 0.0;
+};
+
 class LlamaEngineManager {
 public:
     LlamaEngineManager() {
@@ -310,8 +326,281 @@ public:
     }
 
     void stop_all() {
+        stop_all_pool_slots();
         stop_worker();
         stop_main();
+    }
+
+    // --- Multi-Device N-Slot Model Pool (GPU / iGPU / CPU concurrent instances) ---
+    std::vector<PoolSlot> list_pool_slots() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        std::vector<PoolSlot> out;
+        out.reserve(pool_slots_.size());
+        for (const auto& sp : pool_slots_) out.push_back(sp.info);
+        return out;
+    }
+
+    bool get_slot_info(const std::string& slot_id, PoolSlot& out) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (const auto& sp : pool_slots_) {
+            if (sp.info.id == slot_id) { out = sp.info; return true; }
+        }
+        return false;
+    }
+
+    int get_slot_port(const std::string& slot_id) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (const auto& sp : pool_slots_) {
+            if (sp.info.id == slot_id && sp.info.status == "ready") return sp.info.port;
+        }
+        return 0;
+    }
+
+    std::string find_ready_slot(const std::string& model_file, const std::string& device_id, const std::string& backend_pref = "") const {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (const auto& sp : pool_slots_) {
+            if (sp.info.status != "ready") continue;
+            if (sp.info.model_file != model_file) continue;
+            if (!device_id.empty() && device_id != "auto" && sp.info.device_id != device_id) continue;
+            if (!backend_pref.empty() && backend_pref != "auto" && sp.info.backend != backend_pref) continue;
+            return sp.info.id;
+        }
+        return {};
+    }
+
+    bool stop_pool_slot(const std::string& slot_id) {
+        HANDLE h = nullptr;
+        std::string lbl;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            for (auto it = pool_slots_.begin(); it != pool_slots_.end(); ++it) {
+                if (it->info.id == slot_id) {
+                    h = it->proc;
+                    lbl = it->info.label;
+                    pool_slots_.erase(it);
+                    break;
+                }
+            }
+        }
+        if (h) {
+            TerminateProcess(h, 0);
+            CloseHandle(h);
+            append_log("[HyperChat] Unloaded pool slot: " + lbl);
+            return true;
+        }
+        return !lbl.empty();
+    }
+
+    void stop_all_pool_slots() {
+        std::vector<HANDLE> procs;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            for (auto& sp : pool_slots_) {
+                if (sp.proc) procs.push_back(sp.proc);
+            }
+            pool_slots_.clear();
+        }
+        for (HANDLE h : procs) {
+            TerminateProcess(h, 0);
+            CloseHandle(h);
+        }
+    }
+
+    bool start_pool_slot(
+        const AppPaths& paths,
+        const Settings& base_s,
+        const HardwareProfile& hw,
+        const std::string& model_file,
+        const std::string& device_id,
+        const std::string& backend_pref,
+        int ctx_size,
+        int gpu_layers,
+        std::string& slot_id_out,
+        std::string& err_out,
+        std::atomic<bool>* cancel = nullptr) {
+
+        fs::path model_path = paths.models_dir / model_file;
+        std::error_code ec;
+        if (!fs::exists(model_path, ec)) {
+            err_out = "Model not found: " + model_file;
+            return false;
+        }
+
+        // Reuse existing identical ready slot if already loaded
+        std::string existing = find_ready_slot(model_file, device_id, backend_pref);
+        if (!existing.empty()) {
+            slot_id_out = existing;
+            err_out = "Reused active slot";
+            return true;
+        }
+
+        // Pick next unused port starting at server_port + 2
+        int chosen_port = base_s.server_port + 2;
+        std::string slot_id;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            bool used = true;
+            while (used) {
+                used = false;
+                for (const auto& sp : pool_slots_) {
+                    if (sp.info.port == chosen_port) { used = true; ++chosen_port; break; }
+                }
+            }
+            slot_id = "slot_" + std::to_string(++next_slot_seq_);
+            PoolSlot ps;
+            ps.id = slot_id;
+            ps.model_file = model_file;
+            ps.device_id = device_id.empty() ? "Vulkan0" : device_id;
+            ps.backend = (backend_pref == "hyper") ? "hyper" : "llama";
+            ps.port = chosen_port;
+            ps.ctx_size = std::clamp(ctx_size > 0 ? ctx_size : 4096, 512, 32768);
+            ps.gpu_layers = (ps.device_id == "CPU") ? 0 : std::clamp(gpu_layers >= 0 ? gpu_layers : 99, 0, 999);
+            auto mi = parse_model_info(model_path, hw);
+            ps.label = mi.family + (mi.size_badge.empty() ? "" : (" " + mi.size_badge)) + " [" + ps.device_id + "]";
+            double fmb = (double)fs::file_size(model_path, ec) / (1024.0 * 1024.0);
+            if (ps.device_id == "CPU") { ps.est_ram_mb = fmb + 380.0; ps.est_vram_mb = 0.0; }
+            else { ps.est_vram_mb = fmb + 380.0; ps.est_ram_mb = 180.0; }
+            ps.status = "loading";
+            ps.status_note = "Starting on port " + std::to_string(chosen_port) + "...";
+            pool_slots_.push_back({ps, nullptr});
+        }
+        slot_id_out = slot_id;
+
+        Settings slot_s = effective_settings_for_model(base_s, model_file);
+        slot_s.preferred_device = device_id.empty() ? "Vulkan0" : device_id;
+        if (slot_s.preferred_device == "CPU") {
+            slot_s.offload_device = "cpu";
+            slot_s.gpu_layers = 0;
+        } else {
+            slot_s.offload_device = "vulkan";
+            if (gpu_layers >= 0) slot_s.gpu_layers = gpu_layers;
+        }
+        if (backend_pref == "hyper") {
+            slot_s.hyper_engine_experimental = true;
+            slot_s.engine_backend = "hyper";
+        } else if (backend_pref == "llama") {
+            slot_s.engine_backend = "llama";
+        }
+
+        std::string probe_note;
+        bool use_hyper = select_hyper_engine(paths, slot_s, hw, model_path, ctx_size, 1, probe_note, slot_s.preferred_device);
+        if (!use_hyper && !fs::exists(paths.llama_server_exe, ec)) {
+            err_out = "llama-server.exe not found";
+            stop_pool_slot(slot_id);
+            return false;
+        }
+
+        std::string mmproj = resolve_mmproj_for_model(paths, slot_s, model_file);
+        bool has_mm = !mmproj.empty();
+
+        // Set Polaris Vulkan env flags for llama.cpp
+        auto set_env_local = [&](const wchar_t* name, bool on) { SetEnvironmentVariableW(name, on ? L"1" : nullptr); };
+        bool use_polaris_gfx = slot_s.auto_optimize_hw ? hw.is_amd_polaris : slot_s.vk_allow_graphics_queue;
+        bool use_no8bit = slot_s.auto_optimize_hw ? hw.is_amd_polaris : slot_s.vk_avoid_8bit_vectors;
+        bool use_async = slot_s.auto_optimize_hw ? hw.is_amd_polaris : slot_s.vk_async_transfer;
+        bool use_nomadd = slot_s.auto_optimize_hw ? hw.is_amd_polaris : slot_s.vk_disable_multi_add;
+        set_env_local(L"GGML_VK_ALLOW_GRAPHICS_QUEUE", use_polaris_gfx);
+        set_env_local(L"GGML_VK_AVOID_8BIT_VECTORS", use_no8bit);
+        set_env_local(L"GGML_VK_ASYNC_USE_TRANSFER_QUEUE", use_async);
+        set_env_local(L"GGML_VK_DISABLE_MULTI_ADD", use_nomadd);
+
+        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+        HANDLE hRead = nullptr, hWrite = nullptr;
+        CreatePipe(&hRead, &hWrite, &sa, 0);
+        SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
+        si.hStdOutput = hWrite;
+        si.hStdError = hWrite;
+
+        std::wstring cmdline = use_hyper
+            ? build_hyper_launch_args_w(paths, slot_s, hw, model_file, chosen_port, ctx_size)
+            : build_launch_args_w(paths, slot_s, hw, model_file, chosen_port, ctx_size, false, 1, slot_s.preferred_device);
+        fs::path workdir = use_hyper ? resolve_hyper_engine_exe(paths, slot_s).parent_path() : paths.llama_server_exe.parent_path();
+        append_log("[HyperChat] Pool slot " + slot_id + " (" + (use_hyper ? "HyperEngine" : "llama.cpp") + "): " + wide_to_utf8(cmdline));
+
+        PROCESS_INFORMATION pi{};
+        BOOL ok = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
+            CREATE_NO_WINDOW, nullptr, workdir.c_str(), &si, &pi);
+        CloseHandle(hWrite);
+        if (!ok) {
+            CloseHandle(hRead);
+            err_out = "CreateProcessW failed (" + std::to_string(GetLastError()) + ")";
+            stop_pool_slot(slot_id);
+            return false;
+        }
+        if (job_) AssignProcessToJobObject(job_, pi.hProcess);
+        CloseHandle(pi.hThread);
+
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            for (auto& sp : pool_slots_) {
+                if (sp.info.id == slot_id) {
+                    sp.proc = pi.hProcess;
+                    sp.info.backend = use_hyper ? "hyper" : "llama";
+                    sp.info.has_mmproj = has_mm && !use_hyper;
+                    break;
+                }
+            }
+        }
+
+        std::thread([this, hRead]() {
+            char buf[2048];
+            std::string acc;
+            DWORD n = 0;
+            while (ReadFile(hRead, buf, sizeof(buf) - 1, &n, nullptr) && n > 0) {
+                buf[n] = '\0';
+                acc.append(buf, n);
+                size_t nl;
+                while ((nl = acc.find('\n')) != std::string::npos) {
+                    std::string line = acc.substr(0, nl);
+                    acc.erase(0, nl + 1);
+                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                    if (!line.empty()) append_log(line);
+                }
+            }
+            CloseHandle(hRead);
+        }).detach();
+
+        for (int i = 0; i < 450; ++i) {
+            if (cancel && cancel->load()) {
+                stop_pool_slot(slot_id);
+                err_out = "Cancelled";
+                return false;
+            }
+            DWORD exit_code = STILL_ACTIVE;
+            if (GetExitCodeProcess(pi.hProcess, &exit_code) && exit_code != STILL_ACTIVE) {
+                err_out = "Slot exited early (code " + std::to_string(exit_code) + ")";
+                stop_pool_slot(slot_id);
+                return false;
+            }
+            if (i % 2 == 0) {
+                std::string health = check_health(chosen_port);
+                if (health == "ok") {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    for (auto& sp : pool_slots_) {
+                        if (sp.info.id == slot_id) {
+                            sp.info.status = "ready";
+                            sp.info.status_note = "Ready on " + sp.info.device_id + " (:" + std::to_string(chosen_port) + ")";
+                            break;
+                        }
+                    }
+                    return true;
+                }
+                if (health == "error") {
+                    err_out = "Slot reported load error";
+                    stop_pool_slot(slot_id);
+                    return false;
+                }
+            }
+            Sleep(200);
+        }
+        err_out = "Timed out waiting for slot /health";
+        stop_pool_slot(slot_id);
+        return false;
     }
 
     // --- Easy Model Installer: Curated + Live Hugging Face GGUF Search ---
@@ -448,9 +737,20 @@ public:
         return (code == 0);
     }
 
+    static std::string resolve_mmproj_for_model(const AppPaths& paths, const Settings& s, const std::string& model_file) {
+        std::string explicit_mm;
+        auto it = s.model_presets.find(model_file);
+        if (it != s.model_presets.end()) explicit_mm = it->second.mmproj_file;
+        return find_matching_mmproj(paths.models_dir, model_file, explicit_mm);
+    }
+
     static bool select_hyper_engine(
-        const AppPaths& paths, const Settings& s, const HardwareProfile& hw,
-        const fs::path& model_path, int ctx_size, int parallel_slots, std::string& probe_note) {
+        const AppPaths& paths, const Settings& base_s, const HardwareProfile& hw,
+        const fs::path& model_path, int ctx_size, int parallel_slots, std::string& probe_note,
+        const std::string& explicit_device_id = "") {
+        std::string mfile = model_path.filename().string();
+        Settings s = effective_settings_for_model(base_s, mfile);
+        std::string dev = !explicit_device_id.empty() ? explicit_device_id : s.preferred_device;
         if (!s.hyper_engine_experimental || s.engine_backend == "llama") {
             probe_note = "experimental hyper-engine disabled";
             return false;
@@ -462,12 +762,20 @@ public:
             return false;
         }
         if (parallel_slots > 1) { probe_note = "multi-slot swarm uses llama.cpp"; return false; }
+        if (dev == "CPU" || dev == "all" || (!dev.empty() && dev != "auto" && dev != "Vulkan0")) {
+            probe_note = "device " + dev + " uses llama.cpp";
+            return false;
+        }
         if (s.engine_backend == "hyper") {
             probe_note = "forced experimental hyper-engine";
             return true;
         }
         if (s.offload_device != "vulkan" || s.gpu_layers == 0 || hw.vram_mb < 1500) {
             probe_note = "CPU/hybrid mode uses llama.cpp";
+            return false;
+        }
+        if (!resolve_mmproj_for_model(paths, s, mfile).empty()) {
+            probe_note = "multimodal mmproj uses llama.cpp";
             return false;
         }
         return probe_hyper_engine(paths, s, model_path, ctx_size, probe_note);
@@ -517,20 +825,26 @@ public:
     // Single source of truth for llama-server CLI args & Vulkan env vars (used by BOTH launch & Settings preview!)
     static std::wstring build_launch_args_w(
         const AppPaths& paths,
-        const Settings& s,
+        const Settings& base_s,
         const HardwareProfile& hw,
         const std::string& model_file,
         int port,
         int ctx_size,
         bool is_main,
-        int parallel_slots = 1) {
+        int parallel_slots = 1,
+        const std::string& explicit_device_id = "") {
 
+        Settings s = effective_settings_for_model(base_s, model_file);
         fs::path model_path = paths.models_dir / model_file;
-        int effective_ctx = compute_effective_ctx(paths, s, hw, model_file, ctx_size);
+        int req_ctx = (ctx_size > 0 && ctx_size != base_s.ctx_size) ? ctx_size : s.ctx_size;
+        int effective_ctx = compute_effective_ctx(paths, s, hw, model_file, req_ctx);
+
+        std::string dev = !explicit_device_id.empty() ? explicit_device_id : s.preferred_device;
+        bool use_cpu_only = (dev == "CPU") || (dev == "auto" && (s.offload_device == "cpu" || hw.vram_mb < 1024));
 
         int cram_mb = (s.low_ram_no_cram || s.is_hyper_mode()) ? 0 : std::max(0, s.cache_ram_mb);
         int threads = (s.cpu_threads > 0) ? s.cpu_threads
-            : ((s.offload_device == "cpu" || s.offload_device == "hybrid") ? std::max(2, hw.cpu_cores) : hw.recommended_threads);
+            : ((use_cpu_only || s.offload_device == "hybrid") ? std::max(2, hw.cpu_cores) : hw.recommended_threads);
 
         std::wostringstream cmd;
         cmd << L"\"" << paths.llama_server_exe.wstring() << L"\""
@@ -539,6 +853,17 @@ public:
             << L" -np " << std::max(1, parallel_slots)
             << L" -fa " << utf8_to_wide(s.flash_attn.empty() ? "on" : s.flash_attn)
             << L" -t " << threads;
+
+        // Multimodal VLM vision projector (--mmproj)
+        std::string mmproj = resolve_mmproj_for_model(paths, s, model_file);
+        if (!mmproj.empty()) {
+            fs::path mmp(utf8_to_wide(mmproj));
+            if (!mmp.is_absolute()) mmp = paths.models_dir / mmp;
+            std::error_code ec;
+            if (fs::exists(mmp, ec)) {
+                cmd << L" --mmproj \"" << mmp.wstring() << L"\"";
+            }
+        }
 
         if (s.cpu_threads_batch > 0) cmd << L" -tb " << s.cpu_threads_batch;
         if (s.batch_size > 0 && s.batch_size != 2048) cmd << L" -b " << s.batch_size;
@@ -557,13 +882,21 @@ public:
             cmd << L" --sleep-idle-seconds 300";
         }
 
-        // GPU / Hybrid / CPU+RAM Offloading
-        if (s.offload_device == "cpu" || hw.vram_mb < 1024) {
+        // GPU / Multi-GPU / iGPU / Hybrid / CPU+RAM Offloading
+        if (use_cpu_only) {
             cmd << L" --device none -ngl 0";
         } else {
             int ngl = std::max(0, std::min(999, s.gpu_layers));
-            cmd << L" --device Vulkan0 -ngl " << ngl
-                << (s.fit_vram ? L" --fit on" : L" --fit off");
+            if (dev == "all") {
+                cmd << L" -ngl " << ngl;
+            } else {
+                std::string vk_dev = (dev.empty() || dev == "auto") ? "Vulkan0" : dev;
+                cmd << L" --device " << utf8_to_wide(vk_dev) << L" -ngl " << ngl;
+            }
+            if (!s.split_mode.empty() && s.split_mode != "layer") {
+                cmd << L" --split-mode " << utf8_to_wide(s.split_mode);
+            }
+            cmd << (s.fit_vram ? L" --fit on" : L" --fit off");
         }
 
         // KV Cache & Host Op Offloading (GPU VRAM vs System RAM)
@@ -796,6 +1129,13 @@ private:
     int worker_slots_ = 0;
     int active_ctx_ = 0;
     std::atomic<uint64_t> last_worker_activity_ms_{0};
+
+    struct PoolSlotProc {
+        PoolSlot info;
+        HANDLE proc = nullptr;
+    };
+    std::vector<PoolSlotProc> pool_slots_;
+    int next_slot_seq_ = 0;
 
     mutable std::mutex log_mu_;
     std::deque<std::string> logs_;

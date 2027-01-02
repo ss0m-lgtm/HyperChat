@@ -789,7 +789,15 @@ inline int estimate_messages_tokens(const Json& api_msgs) {
     int total = 16;
     for (const auto& m : api_msgs.aval) {
         total += estimate_prompt_tokens_conservative(m.at("role").as_str());
-        total += estimate_prompt_tokens_conservative(m.at("content").as_str());
+        const auto& c = m.at("content");
+        if (c.is_array()) {
+            for (const auto& part : c.aval) {
+                if (part.at("type").as_str() == "image_url") total += 256;
+                else total += estimate_prompt_tokens_conservative(part.at("text").as_str());
+            }
+        } else {
+            total += estimate_prompt_tokens_conservative(c.as_str());
+        }
         total += 8;
     }
     return total;

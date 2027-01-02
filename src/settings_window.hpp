@@ -54,6 +54,9 @@ struct SettingsDialogState {
     HWND edit_dev_ctx = nullptr;
     HWND edit_dev_port = nullptr;
     HWND edit_dev_extra = nullptr;
+    HWND edit_dev_pres = nullptr;
+    HWND edit_dev_freq = nullptr;
+    HWND edit_dev_seed = nullptr;
     HWND edit_perf_ngl = nullptr;
     HWND edit_perf_moe = nullptr;
     HWND edit_perf_ot = nullptr;
@@ -129,6 +132,15 @@ inline void sync_settings_edits_to_struct(SettingsDialogState* st) {
         try { st->s.server_port = std::max(1024, std::stoi(get_utf8(st->edit_dev_port))); } catch (...) {}
     }
     if (st->edit_dev_extra) st->s.extra_server_args = get_utf8(st->edit_dev_extra);
+    if (st->edit_dev_pres) {
+        try { st->s.presence_penalty = std::clamp(std::stod(get_utf8(st->edit_dev_pres)), -2.0, 2.0); } catch (...) {}
+    }
+    if (st->edit_dev_freq) {
+        try { st->s.frequency_penalty = std::clamp(std::stod(get_utf8(st->edit_dev_freq)), -2.0, 2.0); } catch (...) {}
+    }
+    if (st->edit_dev_seed) {
+        try { st->s.seed = std::stoll(get_utf8(st->edit_dev_seed)); } catch (...) {}
+    }
     if (st->edit_perf_ngl) {
         try { st->s.gpu_layers = std::max(0, std::min(999, std::stoi(get_utf8(st->edit_perf_ngl)))); } catch (...) {}
     }
@@ -173,6 +185,7 @@ inline void hide_all_settings_edits(SettingsDialogState* st) {
         st->edit_search, st->edit_sysmsg, st->edit_title_prompt, st->edit_pdf_dpi,
         st->edit_ws_dir, st->edit_allowed, st->edit_mcp_url, st->edit_mcp_name,
         st->edit_dev_temp, st->edit_dev_maxtok, st->edit_dev_ctx, st->edit_dev_port, st->edit_dev_extra,
+        st->edit_dev_pres, st->edit_dev_freq, st->edit_dev_seed,
         st->edit_perf_ngl, st->edit_perf_moe, st->edit_perf_ot, st->edit_perf_cram,
         st->edit_perf_threads, st->edit_perf_tbatch, st->edit_perf_batch, st->edit_perf_ubatch
     };
@@ -220,6 +233,12 @@ inline LRESULT CALLBACK SettingsDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
         st->edit_dev_ctx = mk_edit(210, std::to_string(st->s.ctx_size), false);
         st->edit_dev_port = mk_edit(211, std::to_string(st->s.server_port), false);
         st->edit_dev_extra = mk_edit(212, st->s.extra_server_args, false, L"Extra llama-server CLI flags...");
+        char pb[32], fb[32];
+        std::snprintf(pb, sizeof(pb), "%.2f", st->s.presence_penalty);
+        std::snprintf(fb, sizeof(fb), "%.2f", st->s.frequency_penalty);
+        st->edit_dev_pres = mk_edit(221, pb, false);
+        st->edit_dev_freq = mk_edit(222, fb, false);
+        st->edit_dev_seed = mk_edit(223, std::to_string(st->s.seed), false);
         st->edit_perf_ngl = mk_edit(213, std::to_string(st->s.gpu_layers), false);
         st->edit_perf_moe = mk_edit(214, std::to_string(st->s.cpu_moe_layers), false);
         st->edit_perf_ot = mk_edit(215, st->s.override_tensor, false, L"e.g. blk\\..*\\.ffn_.*=CPU (optional)");
@@ -473,9 +492,17 @@ inline LRESULT CALLBACK SettingsDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
                 bool ok = LlamaEngineManager::probe_hyper_engine(st->paths, st->s, mp, st->s.ctx_size, note);
                 st->hyper_probe_status = (ok ? "PASS: " : "FAIL: ") + note;
             }
-            if (h.id == "dev_vk")     { st->s.offload_device = "vulkan"; if (st->s.gpu_layers == 0) { st->s.gpu_layers = 99; sync_perf_struct_to_edits(st); } }
-            if (h.id == "dev_hyb")    { st->s.offload_device = "hybrid"; if (st->s.gpu_layers == 0 || st->s.gpu_layers >= 99) { st->s.gpu_layers = 20; sync_perf_struct_to_edits(st); } }
-            if (h.id == "dev_cpu")    { st->s.offload_device = "cpu"; st->s.gpu_layers = 0; sync_perf_struct_to_edits(st); }
+            if (h.id == "dev_vk")     { st->s.offload_device = "vulkan"; if (st->s.preferred_device == "CPU") st->s.preferred_device = "auto"; if (st->s.gpu_layers == 0) { st->s.gpu_layers = 99; sync_perf_struct_to_edits(st); } }
+            if (h.id == "dev_hyb")    { st->s.offload_device = "hybrid"; if (st->s.preferred_device == "CPU") st->s.preferred_device = "auto"; if (st->s.gpu_layers == 0 || st->s.gpu_layers >= 99) { st->s.gpu_layers = 20; sync_perf_struct_to_edits(st); } }
+            if (h.id == "dev_cpu")    { st->s.offload_device = "cpu"; st->s.preferred_device = "CPU"; st->s.gpu_layers = 0; sync_perf_struct_to_edits(st); }
+            if (h.id == "pick_dev" && !h.extra.empty()) {
+                st->s.preferred_device = h.extra;
+                if (h.extra == "CPU") { st->s.offload_device = "cpu"; st->s.gpu_layers = 0; sync_perf_struct_to_edits(st); }
+                else if (st->s.offload_device == "cpu") { st->s.offload_device = "vulkan"; if (st->s.gpu_layers == 0) { st->s.gpu_layers = 99; sync_perf_struct_to_edits(st); } }
+            }
+            if (h.id == "split_layer") st->s.split_mode = "layer";
+            if (h.id == "split_row")   st->s.split_mode = "row";
+            if (h.id == "split_none")  st->s.split_mode = "none";
             if (h.id == "set_ngl")    { st->s.gpu_layers = h.val; if (h.val == 0) st->s.offload_device = "cpu"; else if (st->s.offload_device == "cpu") st->s.offload_device = "hybrid"; sync_perf_struct_to_edits(st); }
             if (h.id == "t_kvo")      st->s.kv_offload_gpu = !st->s.kv_offload_gpu;
             if (h.id == "t_opo")      st->s.op_offload_gpu = !st->s.op_offload_gpu;
@@ -791,6 +818,35 @@ inline LRESULT CALLBACK SettingsDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
             }
             if (h.id == "d_open") {
                 ShellExecuteW(hwnd, L"open", st->paths.data_dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            }
+
+            // Per-Model Preset & Multimodal mmproj (Developer tab)
+            if (h.id == "mp_save" && !st->s.target_model.empty()) {
+                sync_settings_edits_to_struct(st);
+                ModelPreset mp = st->s.model_presets[st->s.target_model];
+                mp.ctx_size = st->s.ctx_size;
+                mp.gpu_layers = st->s.gpu_layers;
+                mp.device_id = (st->s.preferred_device == "auto") ? "" : st->s.preferred_device;
+                mp.engine_backend = st->s.engine_backend;
+                mp.temperature = st->s.temperature;
+                mp.top_k = st->s.top_k;
+                mp.top_p = st->s.top_p;
+                mp.min_p = st->s.min_p;
+                mp.repeat_penalty = st->s.repeat_penalty;
+                mp.extra_args = st->s.extra_server_args;
+                st->s.model_presets[st->s.target_model] = std::move(mp);
+                st->data_status = "Saved per-model preset for " + st->s.target_model;
+            }
+            if (h.id == "mp_clear" && !st->s.target_model.empty()) {
+                st->s.model_presets.erase(st->s.target_model);
+                st->data_status = "Cleared preset for " + st->s.target_model;
+            }
+            if (h.id == "mp_mmproj" && !st->s.target_model.empty()) {
+                std::string fp = pick_open_file_dialog(hwnd, L"GGUF Vision Projector (*.gguf)\0*.gguf\0All (*.*)\0*.*\0");
+                if (!fp.empty()) {
+                    st->s.model_presets[st->s.target_model].mmproj_file = fp;
+                    st->data_status = "Linked mmproj for " + st->s.target_model;
+                }
             }
 
             st->theme = Theme::make(st->s.theme, st->s.accent_color, st->s.appear_rounded_aa, st->s.appear_rich_surfaces);
@@ -1234,6 +1290,34 @@ inline LRESULT CALLBACK SettingsDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
             draw_pill_row("Compute Backend (--device)", "Choose pure GPU VRAM, split GPU+RAM hybrid, or pure CPU + System RAM.",
                 {{"dev_vk", "GPU (Vulkan)"}, {"dev_hyb", "Hybrid (GPU + RAM)"}, {"dev_cpu", "CPU + RAM Only"}},
                 st->s.offload_device == "cpu" ? "dev_cpu" : (st->s.offload_device == "hybrid" ? "dev_hyb" : "dev_vk"));
+
+            // Specific Device Selector (dGPU / iGPU / Multi-GPU / CPU)
+            draw_text_utf8(g, "Target Compute Device (dGPU / iGPU / Multi-GPU / CPU)", fBold, RectF(contentX, y, contentW, 18), t.text_primary);
+            draw_text_utf8(g, "Pin Main Engine to a specific GPU, integrated GPU, all GPUs, or pure CPU.", fSmall, RectF(contentX, y + 19, contentW, 16), t.text_muted);
+            {
+                std::vector<std::pair<std::string, std::string>> dbtns;
+                dbtns.push_back({"auto", "Auto"});
+                for (const auto& cd : st->hw.devices) {
+                    if (dbtns.size() >= 5) break;
+                    dbtns.push_back({cd.id, cd.is_cpu ? "CPU" : (cd.id + (cd.is_integrated ? " (iGPU)" : " (GPU)"))});
+                }
+                if (st->hw.devices.size() >= 3) dbtns.push_back({"all", "All GPUs"});
+                float dw = (contentW - 6.0f * (float)(dbtns.size() - 1)) / (float)dbtns.size();
+                for (size_t k = 0; k < dbtns.size(); ++k) {
+                    RectF r(contentX + k * (dw + 6.0f), y + 38, dw, 28);
+                    bool sel = (st->s.preferred_device == dbtns[k].first);
+                    fill_surface_rect(g, r.X, r.Y, r.Width, r.Height, 6, sel ? t.accent_blue : t.bg_surface, t);
+                    stroke_surface_rect(g, r.X, r.Y, r.Width, r.Height, 6, sel ? t.accent_blue : t.border, t);
+                    draw_text_utf8(g, dbtns[k].second, fSmall, r, sel ? Color(255,255,255,255) : t.text_primary,
+                        Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter, true);
+                    st->hits.push_back({r, "pick_dev", (int)k, dbtns[k].first});
+                }
+            }
+            y += 76.0f;
+
+            draw_pill_row("Multi-GPU Split Mode (--split-mode)", "How llama.cpp distributes layers across multiple GPUs when using All GPUs.",
+                {{"split_layer", "Layer (Default)"}, {"split_row", "Row (Tensor)"}, {"split_none", "None (Single GPU)"}},
+                st->s.split_mode == "row" ? "split_row" : (st->s.split_mode == "none" ? "split_none" : "split_layer"));
 
             draw_text_utf8(g, "GPU Offload Layers (-ngl)", fBold, RectF(contentX, y, contentW, 18), t.text_primary);
             draw_text_utf8(g, "Layers in GPU VRAM; remaining layers automatically spill to CPU + System RAM (99 = all on GPU).", fSmall, RectF(contentX, y + 19, contentW, 16), t.text_muted);
@@ -1764,7 +1848,47 @@ inline LRESULT CALLBACK SettingsDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
 
             draw_text_utf8(g, "Extra llama-server CLI Arguments", fSmall, RectF(contentX, y, contentW, 18), t.text_muted);
             draw_edit_box(st->edit_dev_extra, contentX, y + 22, contentW, 32);
-            y += 68.0f;
+            y += 64.0f;
+
+            float cw3 = (contentW - 20.0f) / 3.0f;
+            draw_text_utf8(g, "Presence Penalty", fSmall, RectF(contentX, y, cw3, 18), t.text_muted);
+            draw_text_utf8(g, "Frequency Penalty", fSmall, RectF(contentX + cw3 + 10.0f, y, cw3, 18), t.text_muted);
+            draw_text_utf8(g, "Seed (-1 = random)", fSmall, RectF(contentX + 2.0f * (cw3 + 10.0f), y, cw3, 18), t.text_muted);
+            draw_edit_box(st->edit_dev_pres, contentX, y + 22, cw3, 32);
+            draw_edit_box(st->edit_dev_freq, contentX + cw3 + 10.0f, y + 22, cw3, 32);
+            draw_edit_box(st->edit_dev_seed, contentX + 2.0f * (cw3 + 10.0f), y + 22, cw3, 32);
+            y += 66.0f;
+
+            // Per-Model Preset & Multimodal VLM (--mmproj) card
+            {
+                bool has_pr = (!st->s.target_model.empty() && st->s.model_presets.count(st->s.target_model) > 0);
+                std::string mm = LlamaEngineManager::resolve_mmproj_for_model(st->paths, st->s, st->s.target_model);
+                fill_stroke_surface_rect(g, contentX, y, contentW, 88.0f, 8, t.bg_surface, has_pr ? t.accent_blue : t.border, t);
+                std::string hdr = "Per-Model Preset & VLM (--mmproj): " + (st->s.target_model.empty() ? "(no model)" : st->s.target_model);
+                draw_text_utf8(g, hdr, fBold, RectF(contentX + 12, y + 8, contentW - 24, 18), t.text_primary, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, true);
+                std::string sub = std::string(has_pr ? "Custom preset active" : "Inherits global settings")
+                    + "  ·  mmproj: " + (mm.empty() ? "(none detected)" : fs::path(utf8_to_wide(mm)).filename().string());
+                draw_text_utf8(g, sub, fSmall, RectF(contentX + 12, y + 28, contentW - 24, 16), mm.empty() ? t.text_muted : t.accent_green,
+                    Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, true);
+
+                RectF bSave(contentX + 12, y + 52, 168, 26);
+                RectF bMm(contentX + 188, y + 52, 130, 26);
+                RectF bClr(contentX + 326, y + 52, 102, 26);
+                fill_round_rect(g, bSave.X, bSave.Y, bSave.Width, bSave.Height, 6, t.accent_blue);
+                draw_text_utf8(g, "Save Current as Preset", fSmall, bSave, Color(255,255,255,255), Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                st->hits.push_back({bSave, "mp_save", 0});
+                fill_stroke_surface_rect(g, bMm.X, bMm.Y, bMm.Width, bMm.Height, 6, t.bg_surface_active, t.border, t);
+                draw_text_utf8(g, "Pick mmproj...", fSmall, bMm, t.text_primary, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                st->hits.push_back({bMm, "mp_mmproj", 0});
+                fill_stroke_surface_rect(g, bClr.X, bClr.Y, bClr.Width, bClr.Height, 6, t.bg_surface_active, t.border, t);
+                draw_text_utf8(g, "Clear Preset", fSmall, bClr, has_pr ? t.accent_red : t.text_muted, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                st->hits.push_back({bClr, "mp_clear", 0});
+                y += 98.0f;
+            }
+            if (!st->data_status.empty()) {
+                draw_text_utf8(g, st->data_status, fSmall, RectF(contentX, y, contentW, 20), t.accent_green);
+                y += 22.0f;
+            }
 
             draw_text_utf8(g, "Engine Logs (recent)", fBold, RectF(contentX, y, contentW, 20), t.text_primary); y += 24.0f;
             fill_round_rect(g, contentX, y, contentW, 220, 8, t.bg_code);
@@ -1810,6 +1934,7 @@ inline LRESULT CALLBACK SettingsDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
             st->edit_search, st->edit_sysmsg, st->edit_title_prompt, st->edit_pdf_dpi,
             st->edit_ws_dir, st->edit_allowed, st->edit_mcp_url, st->edit_mcp_name,
             st->edit_dev_temp, st->edit_dev_maxtok, st->edit_dev_ctx, st->edit_dev_port, st->edit_dev_extra,
+            st->edit_dev_pres, st->edit_dev_freq, st->edit_dev_seed,
             st->edit_perf_ngl, st->edit_perf_moe, st->edit_perf_ot, st->edit_perf_cram,
             st->edit_perf_threads, st->edit_perf_tbatch, st->edit_perf_batch, st->edit_perf_ubatch
         };

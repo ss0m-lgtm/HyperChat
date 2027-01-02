@@ -7,11 +7,14 @@
 #include "hw_detect.hpp"
 #include "json.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -176,6 +179,26 @@ struct StreamChunk {
     std::string error;
 };
 
+inline std::mutex& active_streams_mutex() {
+    static std::mutex m;
+    return m;
+}
+inline std::vector<std::shared_ptr<std::atomic<HINTERNET>>>& active_stream_handles() {
+    static std::vector<std::shared_ptr<std::atomic<HINTERNET>>> v;
+    return v;
+}
+inline void abort_all_active_streams() {
+    std::vector<std::shared_ptr<std::atomic<HINTERNET>>> snap;
+    {
+        std::lock_guard<std::mutex> lk(active_streams_mutex());
+        snap = active_stream_handles();
+    }
+    for (auto& slot : snap) {
+        HINTERNET h = slot->exchange(nullptr);
+        if (h) WinHttpCloseHandle(h);
+    }
+}
+
 inline bool http_stream_sse(
     const std::string& url,
     const std::string& json_body,
@@ -183,6 +206,7 @@ inline bool http_stream_sse(
     const std::function<void(const StreamChunk&)>& on_chunk,
     int recv_timeout_ms = 300000) {
 
+    if (cancel_flag.load()) return false;
     ParsedUrl pu;
     if (!parse_url(url, pu)) {
         StreamChunk c; c.error = "Invalid URL"; on_chunk(c); return false;
@@ -204,74 +228,88 @@ inline bool http_stream_sse(
         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
     if (!hReq) { WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession); StreamChunk c; c.error = "OpenRequest failed"; on_chunk(c); return false; }
 
-    const wchar_t* hdrs = L"Content-Type: application/json\r\nAccept: text/event-stream\r\n";
-    BOOL sent = WinHttpSendRequest(hReq, hdrs, (DWORD)-1L,
-        (LPVOID)json_body.data(), (DWORD)json_body.size(), (DWORD)json_body.size(), 0);
-
     bool ok = false;
-    if (sent && WinHttpReceiveResponse(hReq, nullptr)) {
-        DWORD status = 0, sz = sizeof(status);
-        WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
+    auto req_slot = std::make_shared<std::atomic<HINTERNET>>(hReq);
+    {
+        std::lock_guard<std::mutex> lk(active_streams_mutex());
+        active_stream_handles().push_back(req_slot);
+    }
+    if (!cancel_flag.load()) {
+        const wchar_t* hdrs = L"Content-Type: application/json\r\nAccept: text/event-stream\r\n";
+        BOOL sent = WinHttpSendRequest(hReq, hdrs, (DWORD)-1L,
+            (LPVOID)json_body.data(), (DWORD)json_body.size(), (DWORD)json_body.size(), 0);
 
-        if (status != 200) {
-            std::string err_body;
-            char b[4096];
-            DWORD r = 0;
-            while (WinHttpReadData(hReq, b, sizeof(b), &r) && r > 0) err_body.append(b, r);
-            StreamChunk c;
-            c.error = "HTTP " + std::to_string(status) + ": " + err_body.substr(0, 300);
-            on_chunk(c);
-        } else {
-            ok = true;
-            std::string line_buf;
-            char buf[8192];
-            DWORD read = 0;
-            while (!cancel_flag.load() && WinHttpReadData(hReq, buf, sizeof(buf), &read) && read > 0) {
-                line_buf.append(buf, read);
-                size_t nl;
-                while ((nl = line_buf.find('\n')) != std::string::npos) {
-                    std::string line = line_buf.substr(0, nl);
-                    line_buf.erase(0, nl + 1);
-                    if (!line.empty() && line.back() == '\r') line.pop_back();
-                    if (line.rfind("data:", 0) != 0) continue;
-                    std::string data = line.substr(5);
-                    while (!data.empty() && data.front() == ' ') data.erase(data.begin());
-                    if (data == "[DONE]") {
-                        StreamChunk dc; dc.done = true; on_chunk(dc);
-                        goto cleanup;
-                    }
-                    Json j;
-                    if (!Json::parse(data, j) || !j.is_object()) continue;
-                    StreamChunk sc;
-                    if (j.contains("timings")) sc.timings = j.at("timings");
-                    if (j.contains("usage")) sc.usage = j.at("usage");
-                    const auto& choices = j.at("choices");
-                    if (choices.is_array() && !choices.aval.empty()) {
-                        sc.finish_reason = choices.aval[0].at("finish_reason").as_str();
-                        const auto& delta = choices.aval[0].at("delta");
-                        if (delta.is_object()) {
-                            sc.reasoning_delta = delta.at("reasoning_content").as_str();
-                            sc.content_delta = delta.at("content").as_str();
-                            if (delta.contains("tool_calls")) sc.tool_calls_delta = delta.at("tool_calls");
-                        }
-                    }
-                    on_chunk(sc);
+        if (!cancel_flag.load() && sent && WinHttpReceiveResponse(hReq, nullptr)) {
+            DWORD status = 0, sz = sizeof(status);
+            WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
+
+            if (status != 200) {
+                std::string err_body;
+                char b[4096];
+                DWORD r = 0;
+                while (!cancel_flag.load() && WinHttpReadData(hReq, b, sizeof(b), &r) && r > 0) err_body.append(b, r);
+                if (!cancel_flag.load()) {
+                    StreamChunk c;
+                    c.error = "HTTP " + std::to_string(status) + ": " + err_body.substr(0, 300);
+                    on_chunk(c);
                 }
+            } else {
+                ok = true;
+                std::string line_buf;
+                char buf[8192];
+                DWORD read = 0;
+                while (!cancel_flag.load() && WinHttpReadData(hReq, buf, sizeof(buf), &read) && read > 0) {
+                    line_buf.append(buf, read);
+                    size_t nl;
+                    while ((nl = line_buf.find('\n')) != std::string::npos) {
+                        std::string line = line_buf.substr(0, nl);
+                        line_buf.erase(0, nl + 1);
+                        if (!line.empty() && line.back() == '\r') line.pop_back();
+                        if (line.rfind("data:", 0) != 0) continue;
+                        std::string data = line.substr(5);
+                        while (!data.empty() && data.front() == ' ') data.erase(data.begin());
+                        if (data == "[DONE]") {
+                            StreamChunk dc; dc.done = true; on_chunk(dc);
+                            goto cleanup;
+                        }
+                        Json j;
+                        if (!Json::parse(data, j) || !j.is_object()) continue;
+                        StreamChunk sc;
+                        if (j.contains("timings")) sc.timings = j.at("timings");
+                        if (j.contains("usage")) sc.usage = j.at("usage");
+                        const auto& choices = j.at("choices");
+                        if (choices.is_array() && !choices.aval.empty()) {
+                            sc.finish_reason = choices.aval[0].at("finish_reason").as_str();
+                            const auto& delta = choices.aval[0].at("delta");
+                            if (delta.is_object()) {
+                                sc.reasoning_delta = delta.at("reasoning_content").as_str();
+                                sc.content_delta = delta.at("content").as_str();
+                                if (delta.contains("tool_calls")) sc.tool_calls_delta = delta.at("tool_calls");
+                            }
+                        }
+                        on_chunk(sc);
+                    }
+                }
+                StreamChunk dc; dc.done = true; on_chunk(dc);
             }
-            StreamChunk dc; dc.done = true; on_chunk(dc);
+        } else if (!cancel_flag.load()) {
+            StreamChunk c;
+            c.error = "Stream request failed (is llama-server running?)";
+            on_chunk(c);
         }
-    } else {
-        StreamChunk c;
-        c.error = "Stream request failed (is llama-server running?)";
-        on_chunk(c);
     }
 
 cleanup:
-    WinHttpCloseHandle(hReq);
+    {
+        std::lock_guard<std::mutex> lk(active_streams_mutex());
+        auto& v = active_stream_handles();
+        v.erase(std::remove(v.begin(), v.end(), req_slot), v.end());
+    }
+    if (HINTERNET h = req_slot->exchange(nullptr)) WinHttpCloseHandle(h);
     WinHttpCloseHandle(hConnect);
     WinHttpCloseHandle(hSession);
-    return ok;
+    return ok && !cancel_flag.load();
 }
 
 inline bool http_download_file(

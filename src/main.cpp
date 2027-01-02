@@ -924,11 +924,19 @@ public:
         }).detach();
     }
 
+    void cancel_active_generation() {
+        cancel_stream.store(true);
+        review_gate.resolve(false);
+        abort_all_active_streams();
+        show_toast("Stopping...");
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
     void start_new_chat() {
         active_view = MainView::Chat;
         close_swarm_inspector();
         vision_studio.hide_edits();
-        if (streaming.load()) cancel_stream.store(true);
+        if (streaming.load()) cancel_active_generation();
         Conversation c;
         c.id = make_id();
         c.title = "New chat";
@@ -1070,8 +1078,7 @@ public:
 
     void submit_user_message() {
         if (streaming.load()) {
-            cancel_stream.store(true);
-            review_gate.resolve(false);
+            cancel_active_generation();
             return;
         }
         std::string raw = get_composer_text();
@@ -2081,7 +2088,16 @@ public:
                 else
                     std::snprintf(meta_b, sizeof(meta_b), "%s", sw_cur.status.c_str());
                 float mw = std::min(196.0f, measure_text_width(g, meta_b, fSmall) + 20.0f);
-                RectF rSt(mainX + mainW - mw - 14.0f, topY + 11.0f, mw, 26.0f);
+                float right_edge = mainX + mainW - 14.0f;
+                if (streaming.load()) {
+                    RectF rStopSw(right_edge - 76.0f, topY + 10.0f, 76.0f, 28.0f);
+                    fill_surface_rect(g, rStopSw.X, rStopSw.Y, rStopSw.Width, rStopSw.Height, 7, t.accent_red, t);
+                    draw_text_utf8(g, "■ Stop", fBold, rStopSw, Color(255, 255, 255, 255),
+                        Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                    hits.push_back({rStopSw, "stop_generation", 0, ""});
+                    right_edge -= 84.0f;
+                }
+                RectF rSt(right_edge - mw, topY + 11.0f, mw, 26.0f);
                 fill_stroke_surface_rect(g, rSt.X, rSt.Y, rSt.Width, rSt.Height, 7, t.bg_surface, stc, t);
                 draw_text_utf8(g, meta_b, fSmall, rSt, stc, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter, true);
 
@@ -3458,6 +3474,10 @@ public:
                 if (edit_composer) SetFocus(edit_composer);
                 return;
             }
+            if (h.kind == "stop_generation") {
+                if (streaming.load()) cancel_active_generation();
+                return;
+            }
             if (h.kind == "toggle_swarm_reason") {
                 swarm_reason_expanded = !swarm_reason_expanded;
                 InvalidateRect(hwnd, nullptr, FALSE); return;
@@ -3721,7 +3741,7 @@ inline LRESULT CALLBACK ComposerEditSubclass(HWND hwnd, UINT msg, WPARAM wp, LPA
             }
             if (wp == VK_ESCAPE) {
                 if (g_app->popover != PopoverKind::None) { g_app->popover = PopoverKind::None; InvalidateRect(g_app->hwnd, nullptr, FALSE); return 0; }
-                if (g_app->streaming.load()) { g_app->cancel_stream.store(true); g_app->review_gate.resolve(false); return 0; }
+                if (g_app->streaming.load()) { g_app->cancel_active_generation(); return 0; }
             }
             if (ctrl && wp == 'N') { g_app->start_new_chat(); return 0; }
             if (ctrl && shift && wp == 'B') { g_app->toggle_sidebar(); return 0; }
@@ -3922,11 +3942,17 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_KEYDOWN:
-        if (g_app && wp == VK_ESCAPE && g_app->is_inspecting_swarm()) {
-            g_app->close_swarm_inspector();
-            InvalidateRect(hwnd, nullptr, FALSE);
-            if (g_app->edit_composer) SetFocus(g_app->edit_composer);
-            return 0;
+        if (g_app && wp == VK_ESCAPE) {
+            if (g_app->is_inspecting_swarm()) {
+                g_app->close_swarm_inspector();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                if (g_app->edit_composer) SetFocus(g_app->edit_composer);
+                return 0;
+            }
+            if (g_app->streaming.load()) {
+                g_app->cancel_active_generation();
+                return 0;
+            }
         }
         break;
     case WM_MOUSEWHEEL: {
@@ -3995,6 +4021,9 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     });
                 }
             }
+            if (g_app->cancel_stream.load() && g_app->engine.needs_lead_restore(g_app->settings)) {
+                g_app->boot_engine_async(true);
+            }
             if (g_app->settings.is_hyper_mode()) trim_app_memory();
             g_app->ensure_anim_timer();
         }
@@ -4043,6 +4072,7 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_app) {
             g_app->cancel_stream.store(true);
             g_app->review_gate.resolve(false);
+            abort_all_active_streams();
             g_app->voice_recorder.abort();
             g_app->tts_player.stop();
             g_app->vision_studio.shutdown();

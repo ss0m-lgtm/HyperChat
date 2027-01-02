@@ -141,9 +141,11 @@ public:
         const std::string& worker_model_filename,
         int parallel_slots,
         bool& swapped_main_out,
-        std::string& note_out) {
+        std::string& note_out,
+        std::atomic<bool>* cancel = nullptr) {
 
         swapped_main_out = false;
+        if (cancel && cancel->load()) { note_out = "cancelled"; return s.server_port; }
         int slots = std::clamp(parallel_slots, 1, 4);
         int per_slot = swarm_per_slot_ctx(s);
         int wctx = std::min(16384, slots * per_slot);
@@ -191,10 +193,11 @@ public:
             if (dual_fits) {
                 stop_worker();
                 std::string msg;
-                if (launch_instance(paths, s, hw, target_m, worker_port, wctx, false, msg, slots)) {
+                if (launch_instance(paths, s, hw, target_m, worker_port, wctx, false, msg, slots, cancel)) {
                     note_out = "concurrent dual-GPU pool (" + std::to_string(slots) + " parallel slots, Q8 KV, port " + std::to_string(worker_port) + ")";
                     return worker_port;
                 }
+                if (cancel && cancel->load()) { note_out = "cancelled"; return s.server_port; }
             }
             if (is_managed()) {
                 int cur_slots = 1;
@@ -203,12 +206,14 @@ public:
                     stop_worker();
                     stop_main();
                     Sleep(250);
+                    if (cancel && cancel->load()) { swapped_main_out = true; note_out = "cancelled"; return s.server_port; }
                     std::string msg;
-                    if (launch_instance(paths, s, hw, target_m, s.server_port, wctx, true, msg, slots)) {
+                    if (launch_instance(paths, s, hw, target_m, s.server_port, wctx, true, msg, slots, cancel)) {
                         swapped_main_out = true;
                         note_out = "parallelized lead (" + std::to_string(slots) + " slots, Q8 KV)";
                         return s.server_port;
                     }
+                    if (cancel && cancel->load()) { swapped_main_out = true; note_out = "cancelled"; return s.server_port; }
                     std::string rmsg;
                     launch_instance(paths, s, hw, s.target_model, s.server_port, s.ctx_size, true, rmsg, 1);
                 }
@@ -221,10 +226,11 @@ public:
         if (dual_fits) {
             stop_worker();
             std::string msg;
-            if (launch_instance(paths, s, hw, target_m, worker_port, wctx, false, msg, slots)) {
+            if (launch_instance(paths, s, hw, target_m, worker_port, wctx, false, msg, slots, cancel)) {
                 note_out = "concurrent dual-GPU pool (" + std::to_string(slots) + " parallel slots, Q8 KV, port " + std::to_string(worker_port) + ")";
                 return worker_port;
             }
+            if (cancel && cancel->load()) { note_out = "cancelled"; return s.server_port; }
         }
 
         // Different-model Case 2: Swap main port temporarily to fast Worker model (e.g. 9B Lead -> 3x 2B -> restore 9B!)
@@ -232,18 +238,25 @@ public:
             stop_worker();
             stop_main();
             Sleep(250);
+            if (cancel && cancel->load()) { swapped_main_out = true; note_out = "cancelled"; return s.server_port; }
             std::string msg;
-            if (launch_instance(paths, s, hw, target_m, s.server_port, wctx, true, msg, slots)) {
+            if (launch_instance(paths, s, hw, target_m, s.server_port, wctx, true, msg, slots, cancel)) {
                 swapped_main_out = true;
                 note_out = "batched VRAM swap (" + std::to_string(slots) + " parallel slots on " + target_m + ")";
                 return s.server_port;
             }
+            if (cancel && cancel->load()) { swapped_main_out = true; note_out = "cancelled"; return s.server_port; }
             std::string rmsg;
             launch_instance(paths, s, hw, s.target_model, s.server_port, s.ctx_size, true, rmsg, 1);
         }
 
         note_out = "routed to lead model";
         return s.server_port;
+    }
+
+    bool needs_lead_restore(const Settings& s) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return !s.target_model.empty() && !current_model_.empty() && (main_proc_ == nullptr || current_model_ != s.target_model || main_slots_ != 1);
     }
 
     bool restore_lead_after_swarm(
@@ -628,7 +641,8 @@ private:
         int ctx_size,
         bool is_main,
         std::string& status_msg,
-        int parallel_slots = 1) {
+        int parallel_slots = 1,
+        std::atomic<bool>* cancel = nullptr) {
 
         fs::path model_path = paths.models_dir / model_file;
         if (!fs::exists(model_path)) {
@@ -730,29 +744,37 @@ private:
                 CloseHandle(hRead);
             }).detach();
 
-            // Wait up to 90s for /health == ok (handles 9B loading cleanly)
-            for (int i = 0; i < 180; ++i) {
+            // Wait up to 90s for /health == ok (handles 9B loading cleanly; aborts quickly on cancel!)
+            for (int i = 0; i < 450; ++i) {
+                if (cancel && cancel->load()) {
+                    if (is_main) stop_main(); else stop_worker();
+                    status_msg = "Cancelled";
+                    return false;
+                }
                 DWORD exit_code = STILL_ACTIVE;
                 if (GetExitCodeProcess(pi.hProcess, &exit_code) && exit_code != STILL_ACTIVE) {
                     status_msg = "Engine exited early (code " + std::to_string(exit_code) + ")";
                     return false;
                 }
-                std::string health = check_health(port);
-                if (health == "ok") {
-                    status_msg = std::string("Ready on ") + hw.gpu_name + (as_hyper ? " [HyperEngine]" : " [llama.cpp]");
-                    return true;
+                if (i % 2 == 0) {
+                    std::string health = check_health(port);
+                    if (health == "ok") {
+                        status_msg = std::string("Ready on ") + hw.gpu_name + (as_hyper ? " [HyperEngine]" : " [llama.cpp]");
+                        return true;
+                    }
+                    if (health == "error") {
+                        status_msg = "Engine reported load error";
+                        return false;
+                    }
                 }
-                if (health == "error") {
-                    status_msg = "Engine reported load error";
-                    return false;
-                }
-                Sleep(500);
+                Sleep(200);
             }
             status_msg = "Timed out waiting for engine /health";
             return false;
         };
 
         if (spawn_backend(use_hyper)) return true;
+        if (cancel && cancel->load()) return false;
 
         // Automatic safety fallback: if HyperEngine failed in "auto" mode, seamlessly start llama-server.exe!
         if (use_hyper && s.engine_backend != "hyper" && fs::exists(paths.llama_server_exe)) {

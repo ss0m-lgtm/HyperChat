@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -78,22 +79,38 @@ inline std::vector<VoiceModelCatalogItem> curated_piper_voices() {
 inline std::string find_exe_recursive(const fs::path& root, const std::vector<std::string>& names) {
     std::error_code ec;
     if (!fs::exists(root, ec) || !fs::is_directory(root, ec)) return {};
+    size_t best_rank = names.size();
+    std::string best_path;
     for (const auto& entry : fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec)) {
         if (!entry.is_regular_file(ec)) continue;
         std::string fn = wide_to_utf8(entry.path().filename().wstring());
         std::string low = fn;
         std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-        for (const auto& n : names) {
-            if (low == n) return wide_to_utf8(entry.path().wstring());
+        for (size_t i = 0; i < best_rank; ++i) {
+            if (low == names[i]) {
+                best_rank = i;
+                best_path = wide_to_utf8(entry.path().wstring());
+                if (best_rank == 0) return best_path;
+                break;
+            }
         }
     }
-    return {};
+    return best_path;
 }
 
 inline std::string find_whisper_cli_exe(const AppPaths& paths, const Settings& s) {
     std::error_code ec;
-    if (!s.voice_whisper_exe.empty() && fs::exists(fs::path(utf8_to_wide(s.voice_whisper_exe)), ec)) {
-        return s.voice_whisper_exe;
+    if (!s.voice_whisper_exe.empty()) {
+        fs::path p(utf8_to_wide(s.voice_whisper_exe));
+        if (fs::exists(p, ec)) {
+            std::string fn = wide_to_utf8(p.filename().wstring());
+            std::transform(fn.begin(), fn.end(), fn.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+            if (fn == "main.exe") {
+                fs::path sibling = p.parent_path() / L"whisper-cli.exe";
+                if (fs::exists(sibling, ec)) return wide_to_utf8(sibling.wstring());
+            }
+            return s.voice_whisper_exe;
+        }
     }
     return find_exe_recursive(paths.voice_bin_dir, {"whisper-cli.exe", "main.exe"});
 }
@@ -534,6 +551,36 @@ inline std::string strip_whisper_timestamps(const std::string& raw) {
     return clean;
 }
 
+// Convert a Unicode path to an ASCII-safe path for ANSI-only Windows CLIs (whisper-cli.exe, piper.exe)
+// so non-ASCII usernames (e.g. Cyrillic/CJK) never trigger fopen/abort (0xC0000409).
+inline std::wstring to_ansi_safe_path_w(const fs::path& target, const fs::path& base_dir) {
+    auto is_pure_ascii = [](const std::wstring& s) {
+        for (wchar_t c : s) if (c > 0x7F) return false;
+        return !s.empty();
+    };
+    std::error_code ec;
+    if (!base_dir.empty()) {
+        fs::path rel = fs::relative(target, base_dir, ec);
+        if (!ec && !rel.empty() && is_pure_ascii(rel.wstring())) {
+            return rel.wstring();
+        }
+    }
+    if (is_pure_ascii(target.wstring())) return target.wstring();
+    wchar_t short_buf[MAX_PATH] = {};
+    DWORD n = GetShortPathNameW(target.c_str(), short_buf, MAX_PATH);
+    if (n > 0 && n < MAX_PATH && is_pure_ascii(short_buf)) return std::wstring(short_buf, n);
+    // File may not exist yet (e.g. output WAV): shorten parent dir + append filename
+    fs::path par = target.parent_path();
+    if (!par.empty()) {
+        n = GetShortPathNameW(par.c_str(), short_buf, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            fs::path joined = fs::path(std::wstring(short_buf, n)) / target.filename();
+            if (is_pure_ascii(joined.wstring())) return joined.wstring();
+        }
+    }
+    return target.wstring();
+}
+
 inline std::string transcribe_wav_whisper(
     const AppPaths& paths,
     const Settings& s,
@@ -564,25 +611,32 @@ inline std::string transcribe_wav_whisper(
     if (!CreatePipe(&hRead, &hWrite, &sa, 0)) { err_out = "CreatePipe failed"; return {}; }
     SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
 
+    HANDLE hNul = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
     si.hStdOutput = hWrite;
-    si.hStdError = hWrite;
+    si.hStdError = (hNul != INVALID_HANDLE_VALUE) ? hNul : hWrite;
     si.wShowWindow = SW_HIDE;
 
-    std::string cmd = "\"" + exe + "\" -m \"" + wide_to_utf8(model_path.wstring())
-                    + "\" -f \"" + wide_to_utf8(wav_path.wstring()) + "\" -nt --no-prints";
+    fs::path work_dir_p = paths.app_dir;
+    std::wstring safe_model = to_ansi_safe_path_w(model_path, work_dir_p);
+    std::wstring safe_wav   = to_ansi_safe_path_w(wav_path, work_dir_p);
+
+    std::wstring wcmd = L"\"" + utf8_to_wide(exe) + L"\" -m \"" + safe_model
+                      + L"\" -f \"" + safe_wav + L"\" -nt --no-prints";
     if (!s.voice_language.empty() && s.voice_language != "auto") {
-        cmd += " -l " + s.voice_language;
+        wcmd += L" -l " + utf8_to_wide(s.voice_language);
     }
-    std::wstring wcmd = utf8_to_wide(cmd);
     std::vector<wchar_t> buf(wcmd.begin(), wcmd.end());
     buf.push_back(L'\0');
+    std::wstring work_dir = work_dir_p.wstring();
 
     PROCESS_INFORMATION pi{};
-    BOOL ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    BOOL ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
+        work_dir.empty() ? nullptr : work_dir.c_str(), &si, &pi);
     CloseHandle(hWrite);
+    if (hNul != INVALID_HANDLE_VALUE) CloseHandle(hNul);
     if (!ok) {
         CloseHandle(hRead);
         err_out = "Failed to launch whisper-cli.exe";
@@ -672,28 +726,41 @@ inline std::string strip_markdown_for_speech(const std::string& md) {
 }
 
 // Offline Text-to-Speech player supporting built-in Windows SAPI5 (0 MB) and Piper Neural TTS
+// All COM calls live strictly on the worker thread; stop() is lock-free and never blocks the UI thread.
 class VoiceTtsPlayer {
+    struct Shared {
+        std::mutex id_mu;
+        std::mutex worker_mu; // Locked ONLY on background TTS threads (never on UI thread!)
+        std::string active_msg_id;
+        std::atomic<bool> speaking{false};
+        std::atomic<bool> piper_playing{false};
+        std::atomic<bool> stop_flag{false};
+        std::atomic<uint64_t> gen{0};
+    };
+
 public:
+    VoiceTtsPlayer() : st_(std::make_shared<Shared>()) {}
     ~VoiceTtsPlayer() { stop(); }
 
-    bool is_speaking() const { return speaking_.load(); }
+    bool is_speaking() const { return st_->speaking.load(); }
 
     bool is_speaking_msg(const std::string& msg_id) {
-        if (!speaking_.load()) return false;
-        std::lock_guard<std::mutex> lk(mu_);
-        return active_msg_id_ == msg_id;
+        if (!st_->speaking.load()) return false;
+        std::lock_guard<std::mutex> lk(st_->id_mu);
+        return st_->active_msg_id == msg_id;
     }
 
     void stop() {
-        stop_flag_.store(true);
+        st_->gen.fetch_add(1);
+        st_->stop_flag.store(true);
+        st_->speaking.store(false);
         {
-            std::lock_guard<std::mutex> lk(mu_);
-            if (active_sapi_) {
-                active_sapi_->Speak(nullptr, SPF_PURGEBEFORESPEAK, nullptr);
-            }
+            std::lock_guard<std::mutex> lk(st_->id_mu);
+            st_->active_msg_id.clear();
         }
-        PlaySoundW(nullptr, nullptr, 0);
-        speaking_.store(false);
+        if (st_->piper_playing.exchange(false)) {
+            PlaySoundW(nullptr, nullptr, 0);
+        }
     }
 
     void speak_async(
@@ -707,12 +774,13 @@ public:
         std::string clean = strip_markdown_for_speech(text);
         if (clean.empty()) return;
 
-        uint64_t my_gen = ++gen_;
-        stop_flag_.store(false);
-        speaking_.store(true);
+        auto st = st_;
+        uint64_t my_gen = st->gen.fetch_add(1) + 1;
+        st->stop_flag.store(false);
+        st->speaking.store(true);
         {
-            std::lock_guard<std::mutex> lk(mu_);
-            active_msg_id_ = msg_id;
+            std::lock_guard<std::mutex> lk(st->id_mu);
+            st->active_msg_id = msg_id;
         }
         if (on_state_change) on_state_change();
 
@@ -723,43 +791,52 @@ public:
             auto pv = scan_installed_piper_voices(paths);
             if (!pv.empty()) piper_model = pv[0];
         }
+        fs::path app_dir = paths.app_dir;
         fs::path tmp_wav = paths.voice_tmp_dir / L"tts_out.wav";
         fs::path model_path = paths.voice_tts_dir / utf8_to_wide(piper_model);
 
-        std::thread([this, my_gen, clean, engine, piper_exe, model_path, tmp_wav, on_state_change]() {
+        std::thread([st, my_gen, clean, engine, piper_exe, app_dir, model_path, tmp_wav, on_state_change]() {
+            auto cancelled = [&]() { return st->stop_flag.load() || st->gen.load() != my_gen; };
+            std::lock_guard<std::mutex> wlk(st->worker_mu);
+            if (cancelled()) return;
+
             bool used_piper = false;
             std::error_code ec;
             if (engine == "piper" && !piper_exe.empty() && fs::exists(model_path, ec)) {
-                used_piper = run_piper_to_wav(piper_exe, model_path, clean, tmp_wav);
-                if (used_piper && !stop_flag_.load() && gen_.load() == my_gen) {
+                used_piper = run_piper_to_wav(piper_exe, app_dir, model_path, clean, tmp_wav, st, my_gen);
+                if (used_piper && !cancelled()) {
+                    st->piper_playing.store(true);
                     PlaySoundW(tmp_wav.c_str(), nullptr, SND_FILENAME | SND_SYNC);
+                    st->piper_playing.store(false);
                 }
             }
-            if (!used_piper && !stop_flag_.load() && gen_.load() == my_gen) {
-                bool did_co = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+            if (!used_piper && !cancelled()) {
+                HRESULT hr_co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                bool did_co = SUCCEEDED(hr_co);
                 ISpVoice* voice = nullptr;
                 if (SUCCEEDED(CoCreateInstance(CLSID_SpVoice, nullptr, CLSCTX_ALL, IID_ISpVoice, (void**)&voice)) && voice) {
-                    {
-                        std::lock_guard<std::mutex> lk(mu_);
-                        active_sapi_ = voice;
-                    }
-                    if (!stop_flag_.load() && gen_.load() == my_gen) {
+                    if (!cancelled()) {
                         std::wstring wt = utf8_to_wide(clean);
-                        voice->Speak(wt.c_str(), SPF_DEFAULT, nullptr);
-                    }
-                    {
-                        std::lock_guard<std::mutex> lk(mu_);
-                        active_sapi_ = nullptr;
+                        if (SUCCEEDED(voice->Speak(wt.c_str(), SPF_ASYNC | SPF_PURGEBEFORESPEAK, nullptr))) {
+                            while (!cancelled()) {
+                                HRESULT wr = voice->WaitUntilDone(30);
+                                if (wr == S_OK) break;
+                            }
+                            if (cancelled()) {
+                                voice->Speak(nullptr, SPF_ASYNC | SPF_PURGEBEFORESPEAK, nullptr);
+                                voice->WaitUntilDone(150);
+                            }
+                        }
                     }
                     voice->Release();
                 }
                 if (did_co) CoUninitialize();
             }
-            if (gen_.load() == my_gen) {
-                speaking_.store(false);
+            if (st->gen.load() == my_gen) {
+                st->speaking.store(false);
                 {
-                    std::lock_guard<std::mutex> lk(mu_);
-                    active_msg_id_.clear();
+                    std::lock_guard<std::mutex> lk(st->id_mu);
+                    st->active_msg_id.clear();
                 }
                 if (on_state_change) on_state_change();
             }
@@ -767,14 +844,11 @@ public:
     }
 
 private:
-    std::mutex mu_;
-    ISpVoice* active_sapi_ = nullptr;
-    std::string active_msg_id_;
-    std::atomic<bool> speaking_{false};
-    std::atomic<bool> stop_flag_{false};
-    std::atomic<uint64_t> gen_{0};
+    std::shared_ptr<Shared> st_;
 
-    static bool run_piper_to_wav(const std::string& exe, const fs::path& model_path, const std::string& text, const fs::path& out_wav) {
+    static bool run_piper_to_wav(const std::string& exe, const fs::path& app_dir, const fs::path& model_path,
+                                 const std::string& text, const fs::path& out_wav,
+                                 const std::shared_ptr<Shared>& st, uint64_t my_gen) {
         std::error_code ec;
         fs::create_directories(out_wav.parent_path(), ec);
         SECURITY_ATTRIBUTES sa{};
@@ -784,23 +858,28 @@ private:
         if (!CreatePipe(&hInR, &hInW, &sa, 0)) return false;
         SetHandleInformation(hInW, HANDLE_FLAG_INHERIT, 0);
 
+        HANDLE hNul = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
         si.hStdInput = hInR;
-        si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        si.hStdOutput = (hNul != INVALID_HANDLE_VALUE) ? hNul : GetStdHandle(STD_OUTPUT_HANDLE);
+        si.hStdError = (hNul != INVALID_HANDLE_VALUE) ? hNul : GetStdHandle(STD_ERROR_HANDLE);
         si.wShowWindow = SW_HIDE;
 
-        std::string cmd = "\"" + exe + "\" --model \"" + wide_to_utf8(model_path.wstring())
-                        + "\" --output_file \"" + wide_to_utf8(out_wav.wstring()) + "\"";
-        std::wstring wcmd = utf8_to_wide(cmd);
+        std::wstring safe_model = to_ansi_safe_path_w(model_path, app_dir);
+        std::wstring safe_wav   = to_ansi_safe_path_w(out_wav, app_dir);
+        std::wstring wcmd = L"\"" + utf8_to_wide(exe) + L"\" --model \"" + safe_model
+                          + L"\" --output_file \"" + safe_wav + L"\"";
         std::vector<wchar_t> buf(wcmd.begin(), wcmd.end());
         buf.push_back(L'\0');
 
         PROCESS_INFORMATION pi{};
-        BOOL ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+        std::wstring work_dir = app_dir.wstring();
+        BOOL ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
+            work_dir.empty() ? nullptr : work_dir.c_str(), &si, &pi);
         CloseHandle(hInR);
+        if (hNul != INVALID_HANDLE_VALUE) CloseHandle(hNul);
         if (!ok) {
             CloseHandle(hInW);
             return false;
@@ -809,12 +888,18 @@ private:
         WriteFile(hInW, text.data(), (DWORD)text.size(), &written, nullptr);
         CloseHandle(hInW);
 
-        WaitForSingleObject(pi.hProcess, 45000);
+        ULONGLONG t0 = GetTickCount64();
+        while (WaitForSingleObject(pi.hProcess, 40) == WAIT_TIMEOUT) {
+            if (st->stop_flag.load() || st->gen.load() != my_gen || GetTickCount64() - t0 > 45000) {
+                TerminateProcess(pi.hProcess, 1);
+                break;
+            }
+        }
         DWORD code = 1;
         GetExitCodeProcess(pi.hProcess, &code);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        return (code == 0 && fs::exists(out_wav, ec));
+        return (code == 0 && !st->stop_flag.load() && st->gen.load() == my_gen && fs::exists(out_wav, ec));
     }
 };
 

@@ -1623,8 +1623,9 @@ inline std::vector<std::string> execute_swarm_batch(
             int slots = max_slots_per_model[model_name];
             bool swapped_main = false;
             std::string pool_note;
-            int port = engine.acquire_swarm_batch_port(paths, s, hw, model_name, slots, swapped_main, pool_note);
+            int port = engine.acquire_swarm_batch_port(paths, s, hw, model_name, slots, swapped_main, pool_note, &cancel_flag);
             if (swapped_main) swapped_main_any = true;
+            if (cancel_flag.load()) break;
             engine.touch_worker_activity();
 
             std::vector<std::thread> threads;
@@ -1867,10 +1868,13 @@ inline std::vector<std::string> execute_swarm_batch(
                     if (!final_reply.empty()) full_out << "\n" << final_reply;
                     else if (!wtools.empty()) full_out << "\n(Completed tool actions above.)";
 
-                    std::string status_final = (final_reply.empty() && wtools.empty()) ? "error" : "done";
-                    std::string display_out = (status_final == "error")
-                        ? ("Sub-agent call failed (" + (last_err.empty() ? "empty response" : last_err) + ")")
-                        : full_out.str();
+                    std::string status_final = cancel_flag.load() ? "stopped"
+                        : ((final_reply.empty() && wtools.empty()) ? "error" : "done");
+                    std::string display_out = (status_final == "stopped")
+                        ? (final_reply.empty() ? "[Stopped by user]" : (final_reply + "\n[Stopped by user]"))
+                        : ((status_final == "error")
+                            ? ("Sub-agent call failed (" + (last_err.empty() ? "empty response" : last_err) + ")")
+                            : full_out.str());
 
                     raw_worker_texts[gi] = display_out;
                     worker_statuses[gi] = status_final;
@@ -1901,6 +1905,23 @@ inline std::vector<std::string> execute_swarm_batch(
             }
             for (auto& th : threads) if (th.joinable()) th.join();
         }
+    }
+
+    // Mark any unstarted / still-running workers as stopped if user cancelled
+    if (cancel_flag.load()) {
+        {
+            std::lock_guard<std::mutex> lk(ui_sync_mu);
+            for (size_t gi = 0; gi < specs.size(); ++gi) {
+                auto& wr = swarm_out[base_idx + gi];
+                if (wr.status == "running" || wr.status == "queued") {
+                    wr.status = "stopped";
+                    if (wr.output.empty()) wr.output = "[Stopped by user]";
+                }
+            }
+        }
+        if (notify_ui) notify_ui();
+        // Return immediately on cancel; main.cpp restores Lead asynchronously with Loading indicator!
+        return outputs;
     }
 
     // Restore Lead model ONCE after ALL waves finish!

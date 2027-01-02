@@ -42,6 +42,7 @@ static constexpr UINT WM_HC_VISION_UPDATE = WM_APP + 16;
 static constexpr UINT WM_HC_COMPARE_UPDATE = WM_APP + 17;
 static constexpr UINT WM_HC_VOICE_TRANSCRIBED = WM_APP + 55;
 static constexpr UINT WM_HC_TTS_STATE     = WM_APP + 56;
+static constexpr UINT WM_HC_TRAY_NOTIFY   = WM_APP + 57;
 
 enum class MainView { Chat, Vision, Compare };
 enum class PopoverKind { None, PlusMenu, ContextInfo, ModelPicker, ReasoningEffort, SearchModal, SkillAutocomplete, WorkspacePicker, ComputerUseMode };
@@ -497,9 +498,25 @@ public:
         std::atomic<bool> cancel{false};
     };
 
+    struct QueuedMessage {
+        std::string id;
+        std::string raw_text;
+        std::vector<Attachment> attachments;
+    };
+
+    struct FinishedJobEvent {
+        std::string conv_id;
+        bool cancelled = false;
+        std::string notify_title;
+        std::string notify_body;
+    };
+
     std::mutex state_mu;
     mutable std::mutex jobs_mu;
     std::unordered_map<std::string, std::shared_ptr<ActiveChatJob>> active_jobs;
+    std::unordered_map<std::string, std::vector<QueuedMessage>> queued_messages;
+    std::unordered_map<std::string, QueuedMessage> immediate_send_pending;
+    std::vector<FinishedJobEvent> finished_job_events;
     std::string selected_chat_slot_id; // "" = Main engine, or a ready PoolSlot.id
     std::atomic<bool> engine_loading{false};
     std::atomic<bool> engine_error{false};
@@ -530,6 +547,9 @@ public:
     std::string engine_status = "Initializing engine...";
     std::string toast_text;
     ULONGLONG toast_until = 0;
+    bool tray_icon_added = false;
+    std::string last_notified_review_sig;
+    bool last_compare_running = false;
     bool swallow_enter_char = false;
     int last_composer_lines = 1;
 
@@ -750,6 +770,92 @@ public:
         toast_text = msg;
         toast_until = GetTickCount64() + 3000;
         InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
+    bool is_main_window_focused() const {
+        return hwnd && GetForegroundWindow() == hwnd && !IsIconic(hwnd) && IsWindowVisible(hwnd);
+    }
+
+    bool is_watching_chat(const std::string& cid) {
+        if (!is_main_window_focused() || active_view != MainView::Chat) return false;
+        std::lock_guard<std::mutex> lk(state_mu);
+        return active_conv().id == cid;
+    }
+
+    void send_windows_notification(const std::string& title, const std::string& body, bool is_warning = false) {
+        if (!hwnd) return;
+        NOTIFYICONDATAW nid{};
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = hwnd;
+        nid.uID = 101;
+        if (!tray_icon_added) {
+            nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+            nid.uCallbackMessage = WM_HC_TRAY_NOTIFY;
+            nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+            wcsncpy_s(nid.szTip, L"Hyper Chat", _TRUNCATE);
+            if (Shell_NotifyIconW(NIM_ADD, &nid)) {
+                tray_icon_added = true;
+            } else {
+                return;
+            }
+        }
+        NOTIFYICONDATAW info{};
+        info.cbSize = sizeof(info);
+        info.hWnd = hwnd;
+        info.uID = 101;
+        info.uFlags = NIF_INFO;
+        info.dwInfoFlags = is_warning ? NIIF_WARNING : NIIF_INFO;
+        std::wstring wt = utf8_to_wide(title);
+        std::wstring wb = utf8_to_wide(body);
+        wcsncpy_s(info.szInfoTitle, wt.c_str(), _TRUNCATE);
+        wcsncpy_s(info.szInfo, wb.c_str(), _TRUNCATE);
+        Shell_NotifyIconW(NIM_MODIFY, &info);
+
+        if (GetForegroundWindow() != hwnd) {
+            FLASHWINFO fw{};
+            fw.cbSize = sizeof(fw);
+            fw.hwnd = hwnd;
+            fw.dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG;
+            fw.uCount = 3;
+            fw.dwTimeout = 0;
+            FlashWindowEx(&fw);
+        }
+    }
+
+    void cleanup_tray_icon() {
+        if (!tray_icon_added || !hwnd) return;
+        NOTIFYICONDATAW nid{};
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = hwnd;
+        nid.uID = 101;
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        tray_icon_added = false;
+    }
+
+    void maybe_notify_pending_review() {
+        bool pending = false;
+        std::string who, headline, tool, desc;
+        {
+            std::lock_guard<std::mutex> rlk(review_gate.mu);
+            pending = review_gate.pending;
+            who = review_gate.requester;
+            headline = review_gate.headline;
+            tool = review_gate.tool_name;
+            desc = review_gate.summary;
+        }
+        if (!pending) {
+            last_notified_review_sig.clear();
+            return;
+        }
+        if (!settings.notify_on_permission) return;
+        std::string sig = who + "|" + tool + "|" + headline + "|" + desc;
+        if (sig == last_notified_review_sig) return;
+        last_notified_review_sig = sig;
+        if (is_main_window_focused() && active_view == MainView::Chat) return;
+        std::string title = "Hyper Chat - Permission Required";
+        std::string body = !headline.empty() ? headline : (who + " wants to run " + tool);
+        if (!desc.empty() && body.size() + desc.size() < 220) body += "\n" + desc;
+        send_windows_notification(title, body, true);
     }
 
     void recreate_ui_font() {
@@ -1156,18 +1262,8 @@ public:
         }
     }
 
-    void submit_user_message() {
-        if (is_active_conv_streaming()) {
-            cancel_active_generation();
-            return;
-        }
-        std::string raw = get_composer_text();
-        while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n' || raw.back() == ' ')) raw.pop_back();
-        if (raw.empty() && pending_attachments.empty()) return;
-
-        popover = PopoverKind::None;
-        SetWindowTextW(edit_composer, L"");
-
+    void submit_message_to_conv(const std::string& conv_id, const std::string& raw, std::vector<Attachment> atts) {
+        if (raw.empty() && atts.empty()) return;
         std::string sk_name, sk_content, cleaned;
         bool used_skill = extract_slash_skill(paths.skills_dir, settings.skills_enabled, raw, sk_name, sk_content, cleaned);
 
@@ -1176,29 +1272,75 @@ public:
         um.role = "user";
         um.content = used_skill ? cleaned : raw;
         um.active_skill = sk_name;
-        um.attachments = std::move(pending_attachments);
-        pending_attachments.clear();
+        um.attachments = std::move(atts);
         um.timestamp = now_unix();
         um.stats.tokens = estimate_tokens(um.content);
 
-        auto& c = active_conv();
-        bool is_first = c.messages.empty();
-        if (is_first && !um.content.empty()) {
-            std::string first_line = um.content;
-            size_t nl = first_line.find('\n');
-            if (nl != std::string::npos) first_line = first_line.substr(0, nl);
-            if (first_line.size() > 48) first_line = first_line.substr(0, 48) + "...";
-            c.title = first_line;
+        bool is_first = false;
+        bool found = false;
+        {
+            std::lock_guard<std::mutex> lk(state_mu);
+            for (auto& c : conversations) {
+                if (c.id == conv_id) {
+                    is_first = c.messages.empty();
+                    if (is_first && !um.content.empty()) {
+                        std::string first_line = um.content;
+                        size_t nl = first_line.find('\n');
+                        if (nl != std::string::npos) first_line = first_line.substr(0, nl);
+                        if (first_line.size() > 48) first_line = first_line.substr(0, 48) + "...";
+                        c.title = first_line;
+                    }
+                    c.messages.push_back(std::move(um));
+                    save_conversation(paths, c);
+                    found = true;
+                    break;
+                }
+            }
         }
-        c.messages.push_back(std::move(um));
-        save_conversation(paths, c);
+        if (found) start_assistant_generation_for_conv(conv_id, sk_content, is_first);
+    }
 
-        start_assistant_generation(sk_content, is_first);
+    void submit_user_message(bool from_enter_key = false) {
+        std::string raw = get_composer_text();
+        while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n' || raw.back() == ' ')) raw.pop_back();
+        bool has_input = !raw.empty() || !pending_attachments.empty();
+
+        if (is_active_conv_streaming()) {
+            if (has_input) {
+                QueuedMessage qm;
+                qm.id = make_id();
+                qm.raw_text = raw;
+                qm.attachments = std::move(pending_attachments);
+                pending_attachments.clear();
+                queued_messages[active_conv().id].push_back(std::move(qm));
+                popover = PopoverKind::None;
+                SetWindowTextW(edit_composer, L"");
+                show_toast("Queued (" + std::to_string(queued_messages[active_conv().id].size()) + ") - will send when done");
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
+            if (!from_enter_key) cancel_active_generation();
+            return;
+        }
+        if (!has_input) return;
+
+        popover = PopoverKind::None;
+        SetWindowTextW(edit_composer, L"");
+        auto atts = std::move(pending_attachments);
+        pending_attachments.clear();
+        submit_message_to_conv(active_conv().id, raw, std::move(atts));
     }
 
     void start_assistant_generation(const std::string& on_demand_skill_text = "", bool trigger_llm_title = false) {
-        auto& c = active_conv();
-        if (is_conv_streaming(c.id)) return;
+        start_assistant_generation_for_conv(active_conv().id, on_demand_skill_text, trigger_llm_title);
+    }
+
+    void start_assistant_generation_for_conv(const std::string& target_conv_id, const std::string& on_demand_skill_text = "", bool trigger_llm_title = false) {
+        if (is_conv_streaming(target_conv_id)) return;
+        Conversation* cptr = nullptr;
+        for (auto& cv : conversations) if (cv.id == target_conv_id) { cptr = &cv; break; }
+        if (!cptr) return;
+        auto& c = *cptr;
 
         // Resolve target engine port (Main Engine OR selected Pool Slot!)
         std::string chosen_slot = selected_chat_slot_id;
@@ -1704,6 +1846,7 @@ public:
             if (final_stats.tokens == 0) final_stats.tokens = estimate_tokens(acc_content + acc_reasoning);
             if (final_stats.tps <= 0.0 && final_stats.tokens > 0) final_stats.tps = final_stats.tokens / final_stats.elapsed;
 
+            std::string done_title, done_body;
             {
                 std::lock_guard<std::mutex> lk(state_mu);
                 for (auto& conv : conversations) {
@@ -1728,6 +1871,13 @@ public:
                         if (final_stats.tps > 0) conv.avg_decode_tps = (conv.avg_decode_tps * n + final_stats.tps) / (n + 1);
                         conv.speed_samples = n + 1;
                         save_conversation(p_copy, conv);
+                        if (!cancel_flag.load()) {
+                            char nb[192];
+                            std::snprintf(nb, sizeof(nb), "%s (%d tokens, %.1f tok/s)",
+                                conv.title.substr(0, 64).c_str(), final_stats.tokens, final_stats.tps);
+                            done_title = "Hyper Chat - Agent Finished";
+                            done_body = nb;
+                        }
                     }
                 }
             }
@@ -1738,6 +1888,10 @@ public:
                 std::lock_guard<std::mutex> lk(jobs_mu);
                 auto it = active_jobs.find(conv_id);
                 if (it != active_jobs.end() && it->second == job) active_jobs.erase(it);
+            }
+            {
+                std::lock_guard<std::mutex> lk(state_mu);
+                finished_job_events.push_back({conv_id, was_cancelled, done_title, done_body});
             }
             if (hwnd) PostMessageW(hwnd, WM_HC_STREAM_DONE, was_cancelled ? 1 : 0, 0);
 
@@ -2446,6 +2600,54 @@ public:
                 }
                 g.ResetClip();
 
+                // Show Review Gate Approve / Deny modal right inside the sub-agent's chat!
+                {
+                    bool sw_rev_pending = false;
+                    std::string rev_who, rev_model, rev_headline, rev_tool, rev_desc;
+                    int rev_queued = 0;
+                    {
+                        std::lock_guard<std::mutex> rlk(review_gate.mu);
+                        sw_rev_pending = review_gate.pending;
+                        rev_who = review_gate.requester;
+                        rev_model = review_gate.requester_model;
+                        rev_headline = review_gate.headline;
+                        rev_tool = review_gate.tool_name;
+                        rev_desc = review_gate.summary;
+                        rev_queued = review_gate.queued_count.load();
+                    }
+                    if (sw_rev_pending) {
+                        if (t.rich_surfaces) {
+                            SolidBrush dim(Color(115, 0, 0, 0));
+                            g.FillRectangle(&dim, mainX, topY + hdrH, mainW, (float)H - (topY + hdrH));
+                        }
+                        float mw_m = std::min(540.0f, mainW - 48.0f);
+                        float mh_m = 178.0f;
+                        float mx_m = mainX + (mainW - mw_m) * 0.5f;
+                        float my_m = std::max(topY + hdrH + 20.0f, (float)H - mh_m - 26.0f);
+                        fill_surface_rect(g, mx_m, my_m, mw_m, mh_m, 12, t.bg_popover, t);
+                        stroke_surface_rect(g, mx_m, my_m, mw_m, mh_m, 12, t.accent_amber, t, 2.0f);
+
+                        std::string who_lbl = (rev_who == sw_cur.name) ? ("This sub-agent (" + rev_who + ")") : rev_who;
+                        std::string badge = who_lbl + (rev_model.empty() ? "" : (" · " + rev_model)) + " · " + rev_tool;
+                        if (rev_queued > 1) badge += "  (1 of " + std::to_string(rev_queued) + " pending)";
+                        draw_text_utf8(g, badge, fMicro, RectF(mx_m + 16, my_m + 12, mw_m - 32, 16), t.accent_amber, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, true);
+                        draw_text_utf8(g, rev_headline, fBold, RectF(mx_m + 16, my_m + 30, mw_m - 32, 24), t.text_primary, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, true);
+
+                        fill_surface_rect(g, mx_m + 16, my_m + 58, mw_m - 32, 62, 8, t.bg_code, t);
+                        stroke_surface_rect(g, mx_m + 16, my_m + 58, mw_m - 32, 62, 8, t.border, t);
+                        draw_text_utf8(g, rev_desc, fCode, RectF(mx_m + 24, my_m + 64, mw_m - 48, 50), t.text_secondary);
+
+                        RectF rApp(mx_m + 16, my_m + 132, 128, 32), rDen(mx_m + 154, my_m + 132, 112, 32);
+                        fill_surface_rect(g, rApp.X, rApp.Y, rApp.Width, rApp.Height, 8, t.accent_green, t);
+                        draw_text_utf8(g, "✓ Approve", fBold, rApp, Color(255, 255, 255, 255), Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                        hits.push_back({rApp, "review_approve", 0, ""});
+                        fill_surface_rect(g, rDen.X, rDen.Y, rDen.Width, rDen.Height, 8, t.accent_red, t);
+                        draw_text_utf8(g, "✕ Deny", fBold, rDen, Color(255, 255, 255, 255), Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                        hits.push_back({rDen, "review_deny", 0, ""});
+                        draw_text_utf8(g, "Request Review Mode", fMicro, RectF(mx_m + 276, my_m + 132, mw_m - 292, 32), t.text_muted, Gdiplus::StringAlignmentFar, Gdiplus::StringAlignmentCenter);
+                    }
+                }
+
                 if (!toast_text.empty() && GetTickCount64() < toast_until) {
                     float tw = std::min(420.0f, measure_text_width(g, toast_text, fSmall) + 28.0f);
                     RectF tr((W - tw) * 0.5f, 16, tw, 30);
@@ -2472,8 +2674,16 @@ public:
             : ((float)H - compH - 18.0f);
         composer_rect = RectF(colX, compY, colW, compH);
 
-        // Extra space above composer for formatting toolbar / live Markdown preview / attachments
+        // Extra space above composer for queued messages, formatting toolbar / live Markdown preview / attachments
         float above_comp_h = 14.0f;
+        size_t queued_vis_cnt = 0;
+        {
+            auto qit = queued_messages.find(conv.id);
+            if (qit != queued_messages.end() && !qit->second.empty()) {
+                queued_vis_cnt = std::min<size_t>(4, qit->second.size());
+                above_comp_h += (float)queued_vis_cnt * 36.0f + (qit->second.size() > 4 ? 20.0f : 6.0f);
+            }
+        }
         if (!pending_attachments.empty()) above_comp_h += 28.0f;
         if (format_bar_open) above_comp_h += 34.0f;
         std::string comp_preview_txt;
@@ -2959,6 +3169,61 @@ public:
             }
         }
 
+        // Queued Messages Tray (Send now / Edit / Don't send)
+        {
+            auto qit = queued_messages.find(conv.id);
+            if (qit != queued_messages.end() && !qit->second.empty()) {
+                const auto& qlist = qit->second;
+                size_t show_n = std::min<size_t>(4, qlist.size());
+                for (int qi = (int)show_n - 1; qi >= 0; --qi) {
+                    const auto& qm = qlist[qi];
+                    stackY -= 36.0f;
+                    RectF qr(colX, stackY, colW, 32.0f);
+                    fill_stroke_surface_rect(g, qr.X, qr.Y, qr.Width, qr.Height, 8, t.bg_popover, t.border_strong, t);
+
+                    std::string tag = (qlist.size() == 1) ? "Queued" : ("#" + std::to_string(qi + 1));
+                    float tagW = measure_text_width(g, tag, fMicro) + 12.0f;
+                    RectF rTag(qr.X + 8.0f, qr.Y + 6.0f, tagW, 20.0f);
+                    fill_surface_rect(g, rTag.X, rTag.Y, rTag.Width, rTag.Height, 5, t.bg_surface_active, t);
+                    draw_text_utf8(g, tag, fMicro, rTag, t.accent_blue, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+
+                    // Action buttons on right: [Send now] [Edit] [×]
+                    float bx = qr.X + qr.Width - 8.0f;
+                    RectF rDel(bx - 24.0f, qr.Y + 4.0f, 24.0f, 24.0f); bx -= 28.0f;
+                    RectF rEdit(bx - 42.0f, qr.Y + 4.0f, 42.0f, 24.0f); bx -= 46.0f;
+                    RectF rNow(bx - 70.0f, qr.Y + 4.0f, 70.0f, 24.0f); bx -= 76.0f;
+
+                    fill_surface_rect(g, rNow.X, rNow.Y, rNow.Width, rNow.Height, 6, t.accent_blue, t);
+                    draw_text_utf8(g, "Send now", fMicro, rNow, Color(255, 255, 255, 255), Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                    hits.push_back({rNow, "q_send_now", qi, qm.id});
+
+                    fill_stroke_surface_rect(g, rEdit.X, rEdit.Y, rEdit.Width, rEdit.Height, 6, t.bg_surface_active, t.border, t);
+                    draw_text_utf8(g, "Edit", fMicro, rEdit, t.text_primary, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                    hits.push_back({rEdit, "q_edit", qi, qm.id});
+
+                    fill_stroke_surface_rect(g, rDel.X, rDel.Y, rDel.Width, rDel.Height, 6, t.bg_surface_active, t.border, t);
+                    draw_text_utf8(g, "×", fSmall, rDel, t.accent_red, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+                    hits.push_back({rDel, "q_cancel", qi, qm.id});
+
+                    std::string prev = qm.raw_text;
+                    for (char& ch : prev) if (ch == '\r' || ch == '\n') ch = ' ';
+                    if (!qm.attachments.empty()) {
+                        if (!prev.empty()) prev += "  ";
+                        prev += "[" + std::to_string(qm.attachments.size()) + (qm.attachments.size() == 1 ? " file]" : " files]");
+                    }
+                    float tx = rTag.X + rTag.Width + 8.0f;
+                    draw_text_utf8(g, prev, fSmall, RectF(tx, qr.Y, std::max(40.0f, bx - tx), qr.Height),
+                        t.text_primary, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter, true);
+                }
+                if (qlist.size() > show_n) {
+                    stackY -= 18.0f;
+                    draw_text_utf8(g, "+" + std::to_string(qlist.size() - show_n) + " more queued", fMicro,
+                        RectF(colX + 8.0f, stackY, colW - 16.0f, 16.0f), t.text_muted);
+                }
+                stackY -= 4.0f;
+            }
+        }
+
         // === 5. BOTTOM COMPOSER PILL (Auto-grows cleanly on Shift+Enter!) ===
         float radius = (line_cnt <= 1) ? 26.0f : 18.0f;
         fill_surface_rect(g, composer_rect.X, composer_rect.Y, composer_rect.Width, composer_rect.Height, radius, t.bg_surface, t);
@@ -2994,25 +3259,38 @@ public:
         hits.push_back({btn_mic_rect, "btn_mic", 0, ""});
 
         // Subtle placeholder hint if composer is empty (Win32 multiline EDIT ignores EM_SETCUEBANNER)
-        if (get_composer_text().empty() && GetFocus() != edit_composer) {
-            std::string ph = mic_rec ? "Recording... click stop when done" : (mic_busy ? "Transcribing..." : "Type a message...");
+        bool cur_streaming = is_active_conv_streaming();
+        std::string cur_comp_txt = get_composer_text();
+        if (cur_comp_txt.empty() && GetFocus() != edit_composer) {
+            std::string ph = mic_rec ? "Recording... click stop when done"
+                : (mic_busy ? "Transcribing..." : (cur_streaming ? "Type to queue next message..." : "Type a message..."));
             draw_text_utf8(g, ph, fReg,
-                RectF(composer_rect.X + 114, composer_rect.Y + 14, 240, 24), mic_rec ? t.accent_red : t.text_muted);
+                RectF(composer_rect.X + 114, composer_rect.Y + 14, 260, 24), mic_rec ? t.accent_red : t.text_muted);
         }
 
         // Right-side controls laid out from right to left inside composer pill
         float rx = composer_rect.X + composer_rect.Width - 10.0f;
 
         // Send / Stop circle button
-        bool cur_streaming = is_active_conv_streaming();
         btn_send_rect = RectF(rx - 32.0f, btnRowY, 32.0f, 32.0f);
         fill_surface_rect(g, btn_send_rect.X, btn_send_rect.Y, btn_send_rect.Width, btn_send_rect.Height, 16,
             cur_streaming ? t.accent_red : (is_hovered("btn_send", 0) ? t.accent_blue : t.send_btn_bg), t);
         draw_text_utf8(g, cur_streaming ? "■" : "↑", fBold, btn_send_rect,
             (cur_streaming || is_hovered("btn_send", 0)) ? Color(255, 255, 255, 255) : t.send_btn_fg,
             Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
-        hits.push_back({btn_send_rect, "btn_send", 0, ""});
+        hits.push_back({btn_send_rect, cur_streaming ? "btn_stop_explicit" : "btn_send", 0, ""});
         rx -= 40.0f;
+
+        // Explicit blue Queue button when user typed text while agent is streaming
+        if (cur_streaming && (!cur_comp_txt.empty() || !pending_attachments.empty())) {
+            float qw = 66.0f;
+            RectF rQ(rx - qw, btnRowY + 2.0f, qw, 28.0f);
+            fill_surface_rect(g, rQ.X, rQ.Y, rQ.Width, rQ.Height, 8, t.accent_blue, t);
+            draw_text_utf8(g, "Queue ↑", fMicro, rQ, Color(255, 255, 255, 255),
+                Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+            hits.push_back({rQ, "btn_send", 0, ""});
+            rx -= (qw + 6.0f);
+        }
 
         // Reasoning effort pill (Off / Low / Medium / High / Max + HC indicator when Hyper Context is ON)
         std::string rlbl = "Medium";
@@ -3592,6 +3870,8 @@ public:
             }
             if (h.kind == "del_conv" && h.idx >= 0 && h.idx < (int)conversations.size()) {
                 std::string did = conversations[h.idx].id;
+                queued_messages.erase(did);
+                immediate_send_pending.erase(did);
                 delete_conversation_file(paths, did);
                 conversations.erase(conversations.begin() + h.idx);
                 open_tab_ids.erase(std::remove(open_tab_ids.begin(), open_tab_ids.end(), did), open_tab_ids.end());
@@ -3786,7 +4066,43 @@ public:
                 set_popover((popover == PopoverKind::ReasoningEffort) ? PopoverKind::None : PopoverKind::ReasoningEffort);
                 InvalidateRect(hwnd, nullptr, FALSE); return;
             }
-            if (h.kind == "btn_send") { submit_user_message(); return; }
+            if (h.kind == "btn_stop_explicit") { cancel_active_generation(); return; }
+            if (h.kind == "btn_send") { submit_user_message(false); return; }
+            if (h.kind == "q_cancel" || h.kind == "q_edit" || h.kind == "q_send_now") {
+                std::string cid = active_conv().id;
+                auto it = queued_messages.find(cid);
+                if (it != queued_messages.end()) {
+                    auto& ql = it->second;
+                    auto pos = std::find_if(ql.begin(), ql.end(), [&](const QueuedMessage& q) { return q.id == h.extra; });
+                    if (pos != ql.end()) {
+                        QueuedMessage picked = std::move(*pos);
+                        ql.erase(pos);
+                        if (ql.empty()) queued_messages.erase(it);
+
+                        if (h.kind == "q_cancel") {
+                            show_toast("Removed queued message.");
+                        } else if (h.kind == "q_edit") {
+                            std::string cur = get_composer_text();
+                            std::string next = cur.empty() ? picked.raw_text : (picked.raw_text + "\n" + cur);
+                            SetWindowTextW(edit_composer, utf8_to_wide(lf_to_crlf(next)).c_str());
+                            DWORD len = (DWORD)GetWindowTextLengthW(edit_composer);
+                            SendMessageW(edit_composer, EM_SETSEL, len, len);
+                            for (auto& a : picked.attachments) pending_attachments.push_back(std::move(a));
+                            SetFocus(edit_composer);
+                        } else if (h.kind == "q_send_now") {
+                            if (is_conv_streaming(cid)) {
+                                immediate_send_pending[cid] = std::move(picked);
+                                cancel_conv_generation(cid);
+                                show_toast("Interrupting current run to send now...");
+                            } else {
+                                submit_message_to_conv(cid, picked.raw_text, std::move(picked.attachments));
+                            }
+                        }
+                    }
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return;
+            }
             if (h.kind == "pm_files") {
                 popover = PopoverKind::None;
                 std::string fp = pick_open_file_dialog(hwnd);
@@ -3843,8 +4159,8 @@ public:
                 pending_attachments.erase(pending_attachments.begin() + h.idx);
                 InvalidateRect(hwnd, nullptr, FALSE); return;
             }
-            if (h.kind == "review_approve") { review_gate.resolve(true); InvalidateRect(hwnd, nullptr, FALSE); return; }
-            if (h.kind == "review_deny")    { review_gate.resolve(false); InvalidateRect(hwnd, nullptr, FALSE); return; }
+            if (h.kind == "review_approve") { last_notified_review_sig.clear(); review_gate.resolve(true); InvalidateRect(hwnd, nullptr, FALSE); return; }
+            if (h.kind == "review_deny")    { last_notified_review_sig.clear(); review_gate.resolve(false); InvalidateRect(hwnd, nullptr, FALSE); return; }
             if (h.kind == "copy_code") {
                 set_clipboard_utf8(hwnd, h.extra);
                 show_toast("Code copied to clipboard."); return;
@@ -3999,7 +4315,7 @@ inline LRESULT CALLBACK ComposerEditSubclass(HWND hwnd, UINT msg, WPARAM wp, LPA
                 }
                 if ((g_app->settings.send_on_enter && !shift) || (!g_app->settings.send_on_enter && ctrl)) {
                     g_app->swallow_enter_char = true;
-                    g_app->submit_user_message();
+                    g_app->submit_user_message(true);
                     return 0;
                 }
                 // Explicit clean newline on Shift+Enter (or Enter when send_on_enter is OFF)
@@ -4139,7 +4455,7 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND:
         if (g_app && LOWORD(wp) == 1001 && HIWORD(wp) == EN_CHANGE) {
             int lc = std::max(1, std::min(8, (int)SendMessageW(g_app->edit_composer, EM_GETLINECOUNT, 0, 0)));
-            if (lc != g_app->last_composer_lines || (g_app->format_bar_open && g_app->format_preview_on)) InvalidateRect(hwnd, nullptr, FALSE);
+            if (lc != g_app->last_composer_lines || (g_app->format_bar_open && g_app->format_preview_on) || g_app->is_active_conv_streaming()) InvalidateRect(hwnd, nullptr, FALSE);
         }
         if (g_app && LOWORD(wp) == 1002 && HIWORD(wp) == EN_CHANGE) {
             wchar_t b[256] = {};
@@ -4287,14 +4603,60 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_HC_STREAM_UPDATE:
-    case WM_HC_REVIEW_PROMPT:
         if (g_app && !g_app->settings.disable_auto_scroll) g_app->scroll_to_bottom();
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    case WM_HC_REVIEW_PROMPT:
+        if (g_app) {
+            if (!g_app->settings.disable_auto_scroll) g_app->scroll_to_bottom();
+            g_app->maybe_notify_pending_review();
+        }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_HC_STREAM_DONE:
         if (g_app) {
             bool was_cancelled = (wp != 0);
-            if (g_app->settings.voice_tts_enabled && !was_cancelled) {
+            std::vector<HyperChatApp::FinishedJobEvent> evs;
+            {
+                std::lock_guard<std::mutex> lk(g_app->state_mu);
+                evs.swap(g_app->finished_job_events);
+            }
+            if (evs.empty()) evs.push_back({g_app->active_conv().id, was_cancelled, "", ""});
+
+            bool dispatched_next = false;
+            for (const auto& ev : evs) {
+                const std::string& fcid = ev.conv_id;
+                bool fcancel = ev.cancelled;
+                bool dispatched_this = false;
+                // 1. User clicked "Send now" on a queued message while streaming -> send immediately!
+                auto im_it = g_app->immediate_send_pending.find(fcid);
+                if (im_it != g_app->immediate_send_pending.end()) {
+                    HyperChatApp::QueuedMessage qm = std::move(im_it->second);
+                    g_app->immediate_send_pending.erase(im_it);
+                    g_app->submit_message_to_conv(fcid, qm.raw_text, std::move(qm.attachments));
+                    dispatched_this = true;
+                    dispatched_next = true;
+                } else if (!fcancel) {
+                    // 2. Normal completion -> auto-send next queued message for that conversation!
+                    auto qit = g_app->queued_messages.find(fcid);
+                    if (qit != g_app->queued_messages.end() && !qit->second.empty()) {
+                        HyperChatApp::QueuedMessage qm = std::move(qit->second.front());
+                        qit->second.erase(qit->second.begin());
+                        if (qit->second.empty()) g_app->queued_messages.erase(qit);
+                        g_app->submit_message_to_conv(fcid, qm.raw_text, std::move(qm.attachments));
+                        dispatched_this = true;
+                        dispatched_next = true;
+                    }
+                }
+
+                // Notify only for lead agent finishes when user is NOT focused on this chat
+                if (!fcancel && !dispatched_this && g_app->settings.notify_on_finish && !g_app->is_watching_chat(fcid)) {
+                    std::string nt = ev.notify_title.empty() ? "Hyper Chat - Agent Finished" : ev.notify_title;
+                    std::string nb = ev.notify_body.empty() ? "Response finished." : ev.notify_body;
+                    g_app->send_windows_notification(nt, nb, false);
+                }
+            }
+            if (g_app->settings.voice_tts_enabled && !was_cancelled && !dispatched_next) {
                 auto& cv = g_app->active_conv();
                 if (!cv.messages.empty() && cv.messages.back().role == "assistant") {
                     const auto& lm = cv.messages.back();
@@ -4304,7 +4666,7 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     });
                 }
             }
-            if (was_cancelled && !g_app->any_chat_job_running() && g_app->engine.needs_lead_restore(g_app->settings)) {
+            if (was_cancelled && !dispatched_next && !g_app->any_chat_job_running() && g_app->engine.needs_lead_restore(g_app->settings)) {
                 g_app->boot_engine_async(true);
             }
             if (g_app->settings.is_hyper_mode()) trim_app_memory();
@@ -4355,13 +4717,26 @@ inline LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == 2 && g_app->active_view == MainView::Compare) {
                 g_app->compare_panel.start_compare(g_app->engine, g_app->paths, g_app->settings, g_app->hw, g_app->installed_models);
             }
+            bool now_run = g_app->compare_panel.running.load();
+            bool watching_compare = g_app->is_main_window_focused() && g_app->active_view == MainView::Compare;
+            if (g_app->last_compare_running && !now_run && !g_app->compare_panel.cancel_flag.load() && g_app->settings.notify_on_finish && !watching_compare) {
+                g_app->send_windows_notification("Hyper Chat - Compare Finished", "All Compare columns finished generating.", false);
+            }
+            g_app->last_compare_running = now_run;
             g_app->ensure_anim_timer();
         }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    case WM_HC_TRAY_NOTIFY:
+        if (lp == NIN_BALLOONUSERCLICK || lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK) {
+            if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+        return 0;
     case WM_DESTROY:
         KillTimer(hwnd, HyperChatApp::TIMER_IDLE_REAP);
         if (g_app) {
+            g_app->cleanup_tray_icon();
             g_app->cancel_all_generations();
             g_app->voice_recorder.abort();
             g_app->tts_player.stop();

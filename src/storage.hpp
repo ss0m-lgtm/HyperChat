@@ -143,6 +143,8 @@ struct Settings {
     std::string system_message = "You are a helpful assistant. Answer briefly and ask when something is unclear.";
     bool show_advanced = true;
     bool offline_mode = false;
+    bool notify_on_permission = true;
+    bool notify_on_finish = true;
 
     // Appearance, Animations & Hyper Mode
     bool anim_smooth_scroll = true;
@@ -789,6 +791,8 @@ inline Settings load_settings(const AppPaths& paths, const HardwareProfile& hw) 
         s.system_message = j.at("system_message").as_str(s.system_message);
         s.show_advanced = j.at("show_advanced").as_bool(s.show_advanced);
         s.offline_mode = j.at("offline_mode").as_bool(s.offline_mode);
+        s.notify_on_permission = j.at("notify_on_permission").as_bool(s.notify_on_permission);
+        s.notify_on_finish = j.at("notify_on_finish").as_bool(s.notify_on_finish);
 
         s.anim_smooth_scroll = j.at("anim_smooth_scroll").as_bool(s.anim_smooth_scroll);
         s.anim_transitions = j.at("anim_transitions").as_bool(s.anim_transitions);
@@ -979,6 +983,8 @@ inline void save_settings(const AppPaths& paths, const Settings& s) {
     j["system_message"] = s.system_message;
     j["show_advanced"] = s.show_advanced;
     j["offline_mode"] = s.offline_mode;
+    j["notify_on_permission"] = s.notify_on_permission;
+    j["notify_on_finish"] = s.notify_on_finish;
     j["anim_smooth_scroll"] = s.anim_smooth_scroll;
     j["anim_transitions"] = s.anim_transitions;
     j["anim_sidebar_pulse"] = s.anim_sidebar_pulse;

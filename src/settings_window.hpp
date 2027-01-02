@@ -376,6 +376,8 @@ inline LRESULT CALLBACK SettingsDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
                 g_force_offline_mode.store(st->s.offline_mode);
                 refresh_offline_status_now();
             }
+            if (h.id == "t_notif_perm") st->s.notify_on_permission = !st->s.notify_on_permission;
+            if (h.id == "t_notif_done") st->s.notify_on_finish = !st->s.notify_on_finish;
             if (h.id == "t_adv") {
                 st->s.show_advanced = !st->s.show_advanced;
                 if (!st->s.show_advanced) { st->active_tab = 0; st->scroll_y = 0; }
@@ -1034,6 +1036,14 @@ inline LRESULT CALLBACK SettingsDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARA
                 y += 60.0f;
             }
             draw_toggle_row("Offline mode", "Block all internet requests. Local models, Vision, Voice & local MCP stay active.", st->s.offline_mode, "t_offline");
+
+            g.DrawLine(&divPen, contentX, y, contentX + contentW, y);
+            y += 12.0f;
+            draw_text_utf8(g, "Windows Notifications", fSec, RectF(contentX, y, contentW, 20), t.accent_blue);
+            y += 24.0f;
+            draw_toggle_row("Notify when agent asks for permission", "Show a Windows notification when you're away from the chat and approval is needed.", st->s.notify_on_permission, "t_notif_perm");
+            draw_toggle_row("Notify when agent finishes", "Show a Windows notification when the lead agent or Compare finishes while you're away.", st->s.notify_on_finish, "t_notif_done");
+
             draw_toggle_row("Show advanced settings", "", st->s.show_advanced, "t_adv");
         }
         else if (tab == 1) {

@@ -6,7 +6,7 @@ No Electron. No Chromium. No Node.js. No Python. No Docker. No background GPU co
 
 Every popular local AI desktop app wraps a full web browser around a chat box and burns 350-900 MB of RAM plus GPU memory before you type a single token. **Hyper Chat** is a single static-CRT Windows executable (`HyperChat.exe`, ~1.8 MB) built directly on Win32, GDI/GDI+, WinHTTP, and DXGI - engineered so 100% of your hardware goes to inference instead of UI bloat.
 
-[Live GitHub Pages Showcase](https://ss0m-lgtm.github.io/HyperChat/) | [Download v1.0.1](https://github.com/ss0m-lgtm/HyperChat/releases/latest) | [Build from Source](#build-from-source)
+[Live GitHub Pages Showcase](https://ss0m-lgtm.github.io/HyperChat/) | [Download v1.1.0](https://github.com/ss0m-lgtm/HyperChat/releases/latest) | [Build from Source](#build-from-source)
 
 ![Hyper Chat Task Manager Proof - 2.3 MB UI RAM, 0% GPU, 28.26 tok/s on Qwen3.5 9B](docs/screenshot-proof.png)
 
@@ -91,7 +91,7 @@ Small local models normally choke when trying to read 1,000+ line source files. 
 
 ---
 
-## Release Editions (v1.0.1)
+## Release Editions (v1.1.0)
 
 Hyper Chat ships in 4 release archives on [GitHub Releases](https://github.com/ss0m-lgtm/HyperChat/releases/latest):
 
